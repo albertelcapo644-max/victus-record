@@ -1,0 +1,66 @@
+# Victus Record
+
+Grabador de pantalla para Windows que graba con la tarjeta gráfica, no con el procesador.
+
+**[⬇ Descargar el instalador](../../releases/latest)** · Windows 10 (2004 o posterior) y Windows 11, 64 bits
+
+## Funciones
+
+- **Codificación por GPU**: NVIDIA NVENC, AMD AMF o Intel Quick Sync, elegido automáticamente. H.264 o H.265.
+- **4 modos**: pantalla completa (o todas las pantallas), una ventana concreta, una región, o un juego (también a pantalla completa).
+- **Audio del sistema y micrófono**, con volumen del micrófono ajustable mientras grabas.
+- **Pausa** sin cortes: los tramos se unen en un único MP4.
+- **Webcam** en una burbuja que colocas donde quieras.
+- **Capturas de pantalla** en PNG, copiadas al portapapeles.
+- Graba primero en MKV y escribe a disco cada segundo: si el PC se cuelga, no pierdes el vídeo.
+
+| Atajo | Acción |
+|---|---|
+| F9 | Grabar / parar |
+| F8 | Pausar / seguir |
+| F10 | Captura de pantalla |
+
+## Rendimiento
+
+Grabando 10 s a 1920×1080 y 60 FPS en un portátil con Intel Core i7-8750H y GeForce GTX 1050:
+
+| Codificador | CPU usada |
+|---|---|
+| Intel Quick Sync | ~0,8 núcleos |
+| NVIDIA NVENC | ~0,1 núcleos |
+
+## Instalación
+
+Descarga `Victus Record Setup.exe` desde [Releases](../../releases/latest) y ábrelo. No necesita permisos de administrador.
+
+Si Windows muestra «Windows protegió su PC», es porque el instalador no tiene firma digital: pulsa «Más información» y «Ejecutar de todas formas».
+
+## Ejecutar desde el código
+
+Necesitas Python 3.12 y [FFmpeg 8.1](https://www.gyan.dev/ffmpeg/builds/) (con `gfxcapture`).
+
+```powershell
+pip install -r requirements.txt
+python victus_record.py
+```
+
+- Pon `ffmpeg.exe` en el PATH, o en la carpeta `ffmpeg-nvenc\` junto al script.
+- Las versiones de FFmpeg más nuevas que la 8.1 piden el driver NVIDIA 610 o superior. Las GTX 10 se quedan en el 580, así que con ellas usa FFmpeg 8.1.1 en `ffmpeg-nvenc\` para NVENC.
+
+## Crear el instalador
+
+Con PyInstaller e Inno Setup 6 instalados, y `ffmpeg-nvenc\ffmpeg.exe` en su sitio:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File instalador\crear_instalador.ps1
+```
+
+El instalador queda en `instalador\salida\`.
+
+## Página web
+
+La página del producto está en [`docs/`](docs/) y se publica con GitHub Pages.
+
+## Licencias
+
+El instalador incluye [FFmpeg](https://ffmpeg.org), distribuido bajo licencia GPL (el texto va en la carpeta `ffmpeg` del programa instalado).

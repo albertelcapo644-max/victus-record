@@ -1,0 +1,9 @@
+# ajustes personales
+config.json
+# binarios: ffmpeg se descarga aparte (ver README) y el instalador va en Releases
+ffmpeg-nvenc/
+instalador/dist/
+instalador/build/
+instalador/salida/
+__pycache__/
+*.pyc

@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Victus Record</title>
+<meta name="claude:search" content="Página de producto de Victus Record, un grabador de pantalla gratuito para Windows que graba con la tarjeta gráfica. Muestra la ventana de la aplicación, sus cuatro modos de grabación, atajos de teclado, uso de CPU, reseñas con estrellas que los visitantes pueden dejar, requisitos y la descarga del instalador. Estilo oscuro con turquesa, como una landing page de software.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#0b1416;--bg2:#0f1c1f;--card:#112024;--field:#182d33;--line:#1f3a41;--ink:#e8f6f5;--mute:#8fb0b0;--ac:#2ee6d6;--ac-dim:#0e4b46;--red:#ff4d5e;--amber:#ffb547}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Inter,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Sora,"Segoe UI",sans-serif;line-height:1.08;margin:0}
+h1{font-size:clamp(34px,4vw,50px);font-weight:800}
+h2{font-size:clamp(28px,3.6vw,42px);font-weight:700;margin-bottom:12px}
+h3{font-size:19px;font-weight:600;margin-bottom:6px}
+p{margin:0}
+a{color:var(--ac)}
+img{max-width:100%}
+.band{padding-block:clamp(40px,6vw,88px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+.lead{color:var(--mute);font-size:17px;max-width:62ch}
+.btn{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 24px;border-radius:999px;background:var(--ac);color:#062523;font-weight:700;text-decoration:none;font-family:Sora,sans-serif}
+.btn:hover{background:#6ff3e8}
+.btn:focus-visible,a:focus-visible{outline:3px solid #fff;outline-offset:3px}
+.btn.ghost{background:transparent;color:var(--ink);border:2px solid var(--line)}
+.btn.ghost:hover{border-color:var(--ac)}
+
+/* nav */
+nav{position:sticky;top:0;z-index:5;background:rgba(11,20,22,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+nav .wrap{display:flex;align-items:center;gap:24px;min-height:64px;padding-inline:max(5vw,16px);max-width:none}
+.logo{display:flex;align-items:center;gap:10px;font:700 19px Sora,sans-serif;color:var(--ink);text-decoration:none;margin-right:auto}
+.logo b{color:var(--ac)}
+nav .links{display:flex;gap:22px}
+nav .links a{color:var(--mute);text-decoration:none;font-weight:500}
+nav .links a:hover{color:var(--ink)}
+nav .btn{min-height:40px;padding:0 18px;font-size:14px}
+@media(max-width:760px){nav .links{display:none}}
+
+/* hero */
+.hero{background:radial-gradient(1200px 600px at 75% 10%,#0f3b3a 0%,transparent 60%),var(--bg)}
+.hero .wrap{display:grid;grid-template-columns:minmax(0,4.6fr) minmax(0,7.4fr);gap:clamp(28px,4vw,56px);align-items:center}
+.hero h1{margin:14px 0 18px}
+.tag{display:inline-block;padding:6px 14px;border-radius:999px;background:var(--ac-dim);color:var(--ac);font-weight:600;font-size:14px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;margin:28px 0 14px}
+.small{color:var(--mute);font-size:14px}
+@media(max-width:900px){.hero .wrap{grid-template-columns:minmax(0,1fr)}}
+
+/* app mock-up */
+.stage{position:relative;padding:0 0 40px}
+.win{background:var(--bg);border:1px solid var(--line);border-radius:12px;box-shadow:0 30px 80px rgba(0,0,0,.55),0 0 0 1px rgba(46,230,214,.08);overflow:hidden;font-size:12px}
+.tbar{display:flex;align-items:center;gap:8px;padding:8px 12px;background:#0a1214;color:#cfe;font-size:12px}
+.tbar i{margin-left:auto;letter-spacing:14px;color:#7aa}
+.ring{width:14px;height:14px;border-radius:50%;border:2.5px solid var(--ac);display:grid;place-items:center}
+.ring::after{content:"";width:5px;height:5px;border-radius:50%;background:var(--ac)}
+.app{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1fr);gap:8px;padding:10px}
+.col{display:grid;gap:8px;align-content:start}
+.card{background:var(--card);border:1px solid #16292e;border-radius:8px;padding:10px}
+.card h4{margin:0 0 8px;font:700 10px Sora,sans-serif;color:var(--ac)}
+.rec{display:grid;justify-items:center;gap:6px;padding:16px 10px}
+.rbtn{width:64px;height:64px;border-radius:50%;border:4px solid var(--red);display:grid;place-items:center;box-shadow:0 0 0 6px rgba(255,77,94,.18)}
+.rbtn::after{content:"";width:20px;height:20px;border-radius:4px;background:var(--red)}
+.timer{font:300 26px Inter,sans-serif;letter-spacing:1px}
+.st{color:var(--red);font-weight:600;font-size:11px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:6px;padding:4px 0;color:#d6ecea}
+.seg{display:flex;background:var(--field);border-radius:4px;overflow:hidden}
+.seg span{flex:1;text-align:center;padding:2px 5px;font-weight:600;font-size:10px;white-space:nowrap}
+.seg.four span{padding:3px 2px;font-size:9px}
+.seg .on{background:var(--ac);color:#062523}
+.tg{width:26px;height:14px;border-radius:9px;background:var(--ac);position:relative;flex:none}
+.tg::after{content:"";position:absolute;right:2px;top:2px;width:10px;height:10px;border-radius:50%;background:#0b1416}
+.tg.off{background:#2a4248}.tg.off::after{left:2px;right:auto;background:#7d9b9b}
+.fld{background:var(--field);border-radius:4px;padding:4px 7px;color:#cfe;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sl{height:4px;border-radius:4px;background:linear-gradient(90deg,var(--ac) 55%,#24414a 55%);flex:1;margin:0 8px}
+.shot{height:46px;border-radius:5px;background:linear-gradient(135deg,#1d5560,#0e2a30 60%,#21444a);margin-bottom:6px}
+.minibtn{background:var(--ac);color:#062523;font-weight:700;border-radius:4px;padding:4px 6px;text-align:center;font-size:10px}
+.bubble{position:absolute;right:-10px;bottom:0;width:clamp(90px,16vw,150px);aspect-ratio:1;border-radius:50%;border:4px solid var(--ac);background:radial-gradient(circle at 50% 38%,#e9c4a8 0 17%,transparent 18%),radial-gradient(ellipse 34% 26% at 50% 92%,#2a6f7a 0 99%,transparent 100%),radial-gradient(ellipse 20% 12% at 50% 63%,#e0b597 0 99%,transparent 100%),linear-gradient(180deg,#26434a,#162a2f);box-shadow:0 16px 40px rgba(0,0,0,.5)}
+.bubble::after{content:"Webcam";position:absolute;left:50%;top:calc(100% + 8px);transform:translateX(-50%);font-size:12px;color:var(--mute);white-space:nowrap}
+@media(max-width:560px){.app{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.app .col:nth-child(3){display:none}}
+
+/* figures */
+.figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;background:var(--line);border-block:1px solid var(--line)}
+.figs div{background:var(--bg2);padding:28px max(2vw,16px)}
+.figs b{display:block;font:800 clamp(30px,4vw,46px) Sora,sans-serif;color:var(--ac);line-height:1}
+.figs span{display:block;margin-top:8px;color:var(--mute);font-size:15px}
+@media(max-width:760px){.figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* features */
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:36px}
+.feat{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:24px}
+.feat svg{width:36px;height:36px;margin-bottom:14px;color:var(--ac)}
+.feat p{color:var(--mute)}
+@media(max-width:900px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.grid{grid-template-columns:minmax(0,1fr)}}
+
+/* modes */
+.modes{background:var(--bg2)}
+.mgrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;margin-top:36px}
+.mode .scr{aspect-ratio:16/10;border-radius:10px;background:#16292e;border:1px solid var(--line);position:relative;overflow:hidden;margin-bottom:14px}
+.mode .scr i{position:absolute;border:2px solid var(--ac);background:rgba(46,230,214,.14);border-radius:4px}
+.mode .scr s{position:absolute;background:#24414a;border-radius:3px}
+.mode p{color:var(--mute)}
+@media(max-width:900px){.mgrid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+/* cpu bars */
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center}
+.bars{display:grid;gap:18px}
+.bar .lbl{display:flex;justify-content:space-between;gap:10px;margin-bottom:6px;font-weight:600}
+.bar .lbl span{color:var(--mute);font-weight:500}
+.track{height:14px;border-radius:8px;background:var(--field);overflow:hidden}
+.track div{height:100%;border-radius:8px;background:#3f6870}
+.bar.best .track div{background:var(--ac)}
+.bar.best .lbl span{color:var(--ac);font-weight:700}
+@media(max-width:800px){.split{grid-template-columns:minmax(0,1fr)}}
+
+/* keys */
+.keys{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin-top:32px}
+.key{display:flex;align-items:center;gap:16px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px}
+kbd{flex:none;display:grid;place-items:center;width:64px;height:58px;border-radius:10px;background:linear-gradient(#20393f,#152a2f);border:1px solid #2c4d54;border-bottom-width:5px;font:700 20px Sora,sans-serif;color:var(--ac)}
+.key p{color:var(--mute);font-size:15px}
+.key b{display:block;color:var(--ink);font-size:16px}
+@media(max-width:760px){.keys{grid-template-columns:minmax(0,1fr)}}
+
+/* download */
+.dl{background:linear-gradient(180deg,var(--bg) 0%,#0c2e2d 100%)}
+.dlbox{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);background:var(--card);border:1px solid var(--line);border-radius:20px;padding:clamp(22px,4vw,48px)}
+.req{list-style:none;padding:0;margin:18px 0 0;display:grid;gap:10px}
+.req li{display:flex;gap:10px;color:#d6ecea}
+.req li::before{content:"";flex:none;width:8px;height:8px;margin-top:9px;border-radius:50%;background:var(--ac)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:14px 0 0;display:grid;gap:12px}
+.steps li{counter-increment:s;display:flex;gap:12px;color:#d6ecea}
+.steps li::before{content:counter(s);flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;background:var(--ac-dim);color:var(--ac);font-weight:700;font-size:14px}
+.note{margin-top:18px;padding:14px 16px;border-radius:10px;background:var(--field);color:var(--mute);font-size:14px}
+.note b{color:var(--ink)}
+@media(max-width:800px){.dlbox{grid-template-columns:minmax(0,1fr)}}
+
+
+/* reseñas */
+.revs{background:var(--bg2)}
+.rtop{display:grid;grid-template-columns:minmax(0,4fr) minmax(0,8fr);gap:clamp(24px,4vw,56px);margin-top:32px;align-items:start}
+.score{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px}
+.score b{display:block;font:800 56px Sora,sans-serif;color:var(--ac);line-height:1}
+.stars{color:var(--ac);letter-spacing:2px;font-size:18px}
+.stars .off{color:#2c4d54}
+.dist{display:grid;gap:6px;margin-top:16px}
+.dist div{display:grid;grid-template-columns:28px minmax(0,1fr) 28px;gap:8px;align-items:center;font-size:14px;color:var(--mute)}
+.dist .track{height:8px}
+.rform{display:grid;gap:12px;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:24px;margin-top:18px}
+.rform label{font-weight:600;font-size:15px}
+.rform input,.rform textarea{width:100%;font:16px Inter,sans-serif;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:10px;padding:12px}
+.rform textarea{min-height:110px;resize:vertical}
+.rform input:focus-visible,.rform textarea:focus-visible,.pick button:focus-visible{outline:3px solid var(--ac);outline-offset:1px}
+.pick{display:flex;gap:4px}
+.pick button{width:44px;height:44px;border:0;border-radius:10px;background:var(--field);color:#2c4d54;font-size:24px;cursor:pointer}
+.pick button.on{color:var(--ac)}
+.rform .btn{border:0;cursor:pointer;justify-self:start}
+.rform .btn:disabled{opacity:.5;cursor:default}
+.msg{font-size:14px;color:var(--mute)}
+.msg.err{color:var(--red)}
+.rlist{display:grid;gap:14px}
+.rev{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:20px}
+.rev header{display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center;margin-bottom:8px}
+.rev .who{font-weight:700}
+.rev time{color:var(--mute);font-size:14px;margin-left:auto}
+.rev p{color:#d6ecea;white-space:pre-wrap;overflow-wrap:anywhere}
+.rev .mine{font-size:13px;color:var(--ac);background:var(--ac-dim);padding:2px 8px;border-radius:999px}
+.rev .del{margin-top:10px;background:none;border:0;color:var(--mute);text-decoration:underline;cursor:pointer;font-size:14px;padding:6px 0;min-height:44px}
+.empty{background:var(--card);border:1px dashed var(--line);border-radius:14px;padding:32px;text-align:center;color:var(--mute)}
+@media(max-width:860px){.rtop{grid-template-columns:minmax(0,1fr)}}
+
+footer{border-top:1px solid var(--line);padding:28px max(5vw,16px);color:var(--mute);font-size:14px}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;align-items:center}
+footer .logo{font-size:16px;margin-right:auto}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+</style>
+</head>
+<body>
+
+<nav>
+  <div class="wrap">
+    <a class="logo" href="#inicio"><span class="ring"></span>Victus <b>Record</b></a>
+    <div class="links">
+      <a href="#funciones">Funciones</a>
+      <a href="#modos">Modos</a>
+      <a href="#rendimiento">Rendimiento</a>
+      <a href="#resenas">Reseñas</a>
+      <a href="#descargar">Requisitos</a>
+    </div>
+    <a class="btn" href="#descargar">Descargar</a>
+  </div>
+</nav>
+
+<header class="band hero" id="inicio">
+  <div class="wrap">
+    <div>
+      <span class="tag">Gratis · Windows 10 y 11</span>
+      <h1>Graba tu pantalla con la tarjeta gráfica, no con el procesador</h1>
+      <p class="lead">Victus Record graba juegos, ventanas o una zona de la pantalla a 1080p y 60 FPS, con el audio del sistema, tu micrófono y tu webcam. La codificación la hace la GPU, así que tus juegos siguen fluidos mientras grabas.</p>
+      <div class="cta">
+        <a class="btn" id="dl-top" href="#descargar">Descargar para Windows</a>
+        <a class="btn ghost" href="#funciones">Ver funciones</a>
+      </div>
+      <p class="small">Versión 1.0.0 · Instalador de 38 MB · Sin anuncios ni marcas de agua</p>
+    </div>
+
+    <div class="stage" aria-label="Ventana de Victus Record grabando, con la burbuja de la webcam">
+      <div class="win">
+        <div class="tbar"><span class="ring"></span>Victus Record<i>— ▢ ✕</i></div>
+        <div class="app">
+          <div class="col">
+            <div class="card rec">
+              <div class="rbtn"></div>
+              <div class="timer">00:12:47</div>
+              <div class="st">Grabando · 1080p60</div>
+              <div class="small" style="font-size:10px">412 MB · 60 fps</div>
+            </div>
+            <div class="card">
+              <h4>CAPTURAS</h4>
+              <div class="shot"></div>
+              <div class="minibtn">Capturar pantalla  F10</div>
+            </div>
+          </div>
+          <div class="col">
+            <div class="card">
+              <h4>MODO DE GRABACIÓN</h4>
+              <div class="seg four"><span>Pantalla</span><span>Ventana</span><span>Región</span><span class="on">Juego</span></div>
+              <div class="fld" style="margin-top:8px">Automático: la ventana activa al pulsar F9</div>
+            </div>
+            <div class="card">
+              <h4>VÍDEO</h4>
+              <div class="row">FPS<div class="seg"><span>30</span><span class="on">60</span></div></div>
+              <div class="row">Calidad<div class="seg"><span>Baja</span><span class="on">Media</span><span>Alta</span></div></div>
+              <div class="row">Códec<div class="seg"><span class="on">H.264</span><span>H.265</span></div></div>
+              <div class="row">FPS constante<span class="tg off"></span></div>
+            </div>
+          </div>
+          <div class="col">
+            <div class="card">
+              <h4>AUDIO</h4>
+              <div class="row">Audio del sistema<span class="tg"></span></div>
+              <div class="row">Micrófono<span class="tg"></span></div>
+              <div class="row">Volumen<span class="sl"></span>110 %</div>
+            </div>
+            <div class="card">
+              <h4>WEBCAM</h4>
+              <div class="row">Mostrar webcam<span class="tg"></span></div>
+              <div class="row">Forma<div class="seg"><span class="on">Círculo</span><span>Rect.</span></div></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="bubble"></div>
+    </div>
+  </div>
+</header>
+
+<section class="figs" aria-label="Cifras principales">
+  <div><b>~0,1</b><span>núcleos de CPU grabando 1080p60 con NVIDIA</span></div>
+  <div><b>60 FPS</b><span>a la resolución de tu pantalla</span></div>
+  <div><b>4</b><span>modos: pantalla, ventana, región y juego</span></div>
+  <div><b>3</b><span>atajos globales que funcionan dentro del juego</span></div>
+</section>
+
+<section class="band" id="funciones">
+  <div class="wrap">
+    <h2>Todo lo que necesitas para grabar, en una sola ventana</h2>
+    <p class="lead">Sin configuraciones complicadas: Victus Record prueba tu PC al abrirse y elige solo la forma más ligera de grabar.</p>
+    <div class="grid" id="feats"></div>
+  </div>
+</section>
+
+<section class="band modes" id="modos">
+  <div class="wrap">
+    <h2>Elige qué grabar</h2>
+    <p class="lead">Cuatro modos de grabación. Las capturas de pantalla con F10 siguen el mismo modo.</p>
+    <div class="mgrid" id="modes"></div>
+  </div>
+</section>
+
+<section class="band" id="rendimiento">
+  <div class="wrap split">
+    <div>
+      <h2>Tu procesador queda libre para el juego</h2>
+      <p class="lead">Con una gráfica NVIDIA, la imagen va de la captura de Windows al codificador de la GPU sin pasar por la memoria RAM. Si no hay NVIDIA, usa el codificador de AMD o de Intel, y solo como último recurso el procesador.</p>
+      <p class="small" style="margin-top:16px">Medido grabando 10 s a 1920×1080 y 60 FPS en un portátil con Intel Core i7-8750H y GeForce GTX 1050. En tu PC puede variar.</p>
+    </div>
+    <div class="bars" id="bars"></div>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <div class="wrap">
+    <h2>Controla la grabación sin salir del juego</h2>
+    <div class="keys">
+      <div class="key"><kbd>F9</kbd><p><b>Grabar y parar</b>En el modo Juego graba la ventana que tengas delante.</p></div>
+      <div class="key"><kbd>F8</kbd><p><b>Pausar y seguir</b>Todos los tramos se unen en un único MP4.</p></div>
+      <div class="key"><kbd>F10</kbd><p><b>Captura de pantalla</b>Se guarda en PNG y se copia para pegarla con Ctrl+V.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band revs" id="resenas">
+  <div class="wrap">
+    <h2>Opiniones de quienes lo usan</h2>
+    <p class="lead">¿Ya lo has probado? Cuéntanos qué tal te va. Cada persona puede dejar una reseña y cambiarla cuando quiera.</p>
+    <div class="rtop">
+      <div>
+        <div class="score" aria-live="polite">
+          <b id="avg">–</b>
+          <div class="stars" id="avg-stars" aria-hidden="true"></div>
+          <p class="msg" id="count">Cargando reseñas…</p>
+          <div class="dist" id="dist"></div>
+        </div>
+        <form class="rform" id="rform" hidden>
+          <h3 id="rform-title">Deja tu reseña</h3>
+          <div>
+            <label id="pick-lbl">Tu puntuación</label>
+            <div class="pick" id="pick" role="radiogroup" aria-labelledby="pick-lbl"></div>
+          </div>
+          <div>
+            <label for="r-name">Tu nombre o apodo</label>
+            <input id="r-name" maxlength="40" autocomplete="nickname" placeholder="Ej.: Laura_Gamer">
+          </div>
+          <div>
+            <label for="r-text">Tu opinión</label>
+            <textarea id="r-text" maxlength="800" placeholder="¿Qué graba bien? ¿Qué mejorarías?"></textarea>
+          </div>
+          <button class="btn" id="r-send" type="submit">Publicar reseña</button>
+          <p class="msg" id="r-msg" role="status"></p>
+        </form>
+        <p class="msg" id="r-noaccess" hidden style="margin-top:14px">Para dejar una reseña necesitas permiso para participar en esta página. Pídeselo a quien te la compartió.</p>
+      </div>
+      <div class="rlist" id="rlist"></div>
+    </div>
+  </div>
+</section>
+
+<section class="band dl" id="descargar">
+  <div class="wrap">
+    <div class="dlbox">
+      <div>
+        <h2>Descarga Victus Record</h2>
+        <p class="lead">Instalación en un minuto, sin permisos de administrador. Incluye todo lo necesario: no hace falta instalar nada más.</p>
+        <div class="cta"><a class="btn" id="dl-main" href="#descargar">Descargar instalador · 38 MB</a></div>
+        <h3 style="margin-top:8px">Requisitos</h3>
+        <ul class="req">
+          <li>Windows 10 (versión 2004 o posterior) o Windows 11, de 64 bits</li>
+          <li>Recomendado: gráfica NVIDIA, AMD o Intel con codificador de vídeo</li>
+          <li>Sin gráfica compatible también graba, usando el procesador</li>
+          <li>Opcional: micrófono y webcam</li>
+        </ul>
+      </div>
+      <div>
+        <h3>Cómo instalarlo</h3>
+        <ol class="steps">
+          <li>Abre «Victus Record Setup 1.0.0.exe» y sigue el asistente.</li>
+          <li>Abre Victus Record desde el menú Inicio o el Escritorio.</li>
+          <li>Pulsa F9 para empezar a grabar. Los vídeos se guardan en Vídeos\Grabaciones.</li>
+        </ol>
+        <div class="note"><b>¿Sale «Windows protegió su PC»?</b> Es normal en programas nuevos sin firma digital. Pulsa «Más información» y luego «Ejecutar de todas formas».</div>
+        <div class="note">Para desinstalarlo: Configuración → Aplicaciones → Victus Record. Tus vídeos no se borran.</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <a class="logo" href="#inicio"><span class="ring"></span>Victus <b>Record</b></a>
+    <span>Versión 1.0.0</span>
+    <span>Incluye FFmpeg, con licencia GPL (texto incluido en el programa)</span>
+  </div>
+</footer>
+
+<script>
+{
+  // Cambia esta dirección por el enlace donde subas el instalador (por ejemplo, GitHub Releases).
+  const DOWNLOAD_URL = "";
+  if (DOWNLOAD_URL) for (const id of ["dl-top", "dl-main"]) document.getElementById(id).href = DOWNLOAD_URL;
+
+  const ico = {
+    gpu: '<path d="M3 7h18v10H3zM7 17v3M17 17v3M7 4v3M17 4v3"/><rect x="8" y="10" width="8" height="4" rx="1"/>',
+    audio: '<path d="M4 10v4M8 7v10M12 4v16M16 8v8M20 11v2"/>',
+    pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
+    cam: '<circle cx="12" cy="11" r="7"/><circle cx="12" cy="11" r="2.5"/><path d="M8 21h8"/>',
+    shot: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="12" r="3"/>',
+    safe: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'
+  };
+  const feats = [
+    ["gpu", "Codificación por GPU", "NVIDIA NVENC, AMD AMF o Intel Quick Sync, elegido automáticamente. H.264, o H.265 para archivos un 40 % más pequeños."],
+    ["audio", "Audio del sistema y micrófono", "Graba lo que suena en tus altavoces y tu voz a la vez. Sube o baja el micrófono del 0 al 200 % incluso mientras grabas."],
+    ["pause", "Pausa sin cortes", "Pausa y sigue cuantas veces quieras con F8. Al terminar tienes un solo vídeo, con el audio sincronizado."],
+    ["cam", "Webcam donde quieras", "Una burbuja flotante, redonda o rectangular, que arrastras a cualquier parte y cambias de tamaño con la rueda del ratón."],
+    ["shot", "Capturas de pantalla", "F10 guarda un PNG y lo copia al portapapeles para pegarlo en Discord, WhatsApp o Word. Funciona en juegos a pantalla completa."],
+    ["safe", "Tus vídeos, a salvo", "Graba primero en MKV y lo escribe a disco cada segundo: si el PC se cuelga, no pierdes la grabación. Al parar lo convierte a MP4 en un momento."]
+  ];
+  document.getElementById("feats").innerHTML = feats.map(([i, t, d]) =>
+    `<div class="feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ico[i]}</svg><h3>${t}</h3><p>${d}</p></div>`).join("");
+
+  const modes = [
+    ["Pantalla", "Graba un monitor entero, o todos a la vez si tienes varios.", '<i style="inset:6%"></i><s style="left:14%;top:18%;width:40%;height:34%"></s><s style="left:58%;top:40%;width:28%;height:40%"></s>'],
+    ["Ventana", "Solo la aplicación que elijas, aunque otras ventanas la tapen.", '<s style="left:8%;top:12%;width:38%;height:50%"></s><i style="left:30%;top:28%;width:56%;height:56%"></i><s style="left:60%;top:8%;width:30%;height:30%;opacity:.6"></s>'],
+    ["Región", "Arrastra con el ratón para marcar exactamente la zona que quieres.", '<s style="left:10%;top:14%;width:80%;height:72%;opacity:.5"></s><i style="left:26%;top:26%;width:46%;height:42%;border-style:dashed"></i>'],
+    ["Juego", "Captura juegos directamente, también a pantalla completa, sin el cursor de Windows.", '<i style="inset:0;border-radius:0;background:linear-gradient(160deg,rgba(46,230,214,.3),rgba(14,75,70,.5))"></i><s style="left:40%;top:55%;width:20%;height:10%;background:#2ee6d6;opacity:.8"></s>']
+  ];
+  document.getElementById("modes").innerHTML = modes.map(([t, d, art]) =>
+    `<div class="mode"><div class="scr">${art}</div><h3>${t}</h3><p>${d}</p></div>`).join("");
+
+  const bars = [
+    ["Intel Quick Sync", "~0,8 núcleos", 100, false],
+    ["NVIDIA NVENC", "~0,1 núcleos", 12.5, true]
+  ];
+  document.getElementById("bars").innerHTML = '<h3>Uso de CPU grabando 1080p60</h3>' + bars.map(([n, v, w, best]) =>
+    `<div class="bar${best ? " best" : ""}"><div class="lbl">${n}<span>${v}</span></div><div class="track"><div style="width:${w}%"></div></div></div>`).join("");
+
+  // ---- reseñas (guardadas en la base de datos de la página; todos las ven)
+  const $ = id => document.getElementById(id);
+  const esc = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const starStr = n => "★".repeat(n) + '<span class="off">' + "★".repeat(5 - n) + "</span>";
+  let rating = 0, myId = null, owner = false, reviews = [], db = null, busy = false;
+
+  $("pick").innerHTML = [1,2,3,4,5].map(n => `<button type="button" role="radio" aria-checked="false" aria-label="${n} estrella${n>1?"s":""}" data-n="${n}">★</button>`).join("");
+  const setRating = n => { rating = n; for (const b of $("pick").children) { const on = +b.dataset.n <= n; b.classList.toggle("on", on); b.setAttribute("aria-checked", +b.dataset.n === n); } };
+  $("pick").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setRating(+b.dataset.n); });
+  $("pick").addEventListener("keydown", e => { if (e.key === "ArrowRight") setRating(Math.min(5, rating + 1)); if (e.key === "ArrowLeft") setRating(Math.max(1, rating - 1)); });
+
+  const fmt = ms => new Date(ms).toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric" });
+
+  function render() {
+    const n = reviews.length;
+    const avg = n ? reviews.reduce((a, r) => a + r.stars, 0) / n : 0;
+    $("avg").textContent = n ? avg.toFixed(1).replace(".", ",") : "–";
+    $("avg-stars").innerHTML = starStr(Math.round(avg));
+    $("count").textContent = n ? `${n} reseña${n > 1 ? "s" : ""}` : "Todavía no hay reseñas";
+    $("dist").innerHTML = [5,4,3,2,1].map(k => { const c = reviews.filter(r => r.stars === k).length;
+      return `<div><span>${k} ★</span><div class="track"><div style="width:${n ? c / n * 100 : 0}%;background:var(--ac)"></div></div><span>${c}</span></div>`; }).join("");
+    $("rlist").innerHTML = n ? reviews.map(r => `<article class="rev">
+        <header><span class="who">${esc(r.name || "Anónimo")}</span><span class="stars" aria-label="${r.stars} de 5">${starStr(r.stars)}</span>${r.id === myId ? '<span class="mine">Tu reseña</span>' : ""}<time>${esc(fmt(r.at))}</time></header>
+        <p>${esc(r.text)}</p>
+        ${(r.id === myId || owner) ? `<button class="del" data-id="${esc(r.id)}">${r.id === myId ? "Borrar mi reseña" : "Borrar reseña"}</button>` : ""}
+      </article>`).join("") : '<div class="empty">Sé el primero en contar qué tal te va con Victus Record.</div>';
+  }
+  render();
+
+  function clean(d, id) {
+    const stars = Math.round(Number(d.stars));
+    if (!(stars >= 1 && stars <= 5) || typeof d.text !== "string") return null;
+    return { id, stars, name: String(d.name || "").slice(0, 40), text: d.text.slice(0, 800), at: Number(d.at) || 0 };
+  }
+
+  (async () => {
+    const timer = setTimeout(() => { if (!db) $("count").textContent = "No se pudieron cargar las reseñas."; }, 10000);
+    db = (await self.claude?.use("db")) ?? null;
+    const user = (await self.claude?.use("user")) ?? null;
+    if (!db) { clearTimeout(timer); $("count").textContent = "Inicia sesión para ver y dejar reseñas."; return; }
+    myId = user ? await user.id() : null;
+    owner = user ? ((await user.isOwner()) ?? false) : false;
+    const canWrite = user ? await user.can("data.write") : null;
+    if (myId && canWrite !== false) $("rform").hidden = false; else $("r-noaccess").hidden = false;
+    let filled = false;
+    db.collection("reviews").onSnapshot(snap => {
+      clearTimeout(timer);
+      reviews = snap.docs.map(d => clean(d.data(), d.id)).filter(Boolean).sort((a, b) => b.at - a.at);
+      const mine = reviews.find(r => r.id === myId);
+      if (mine && !filled && !$("r-text").value) {
+        filled = true; setRating(mine.stars); $("r-name").value = mine.name; $("r-text").value = mine.text;
+        $("rform-title").textContent = "Edita tu reseña"; $("r-send").textContent = "Guardar cambios";
+      }
+      render();
+    }, () => { clearTimeout(timer); $("count").textContent = "No se pudieron cargar las reseñas."; });
+  })();
+
+  $("rform").addEventListener("submit", async e => {
+    e.preventDefault();
+    if (busy || !db || !myId) return;
+    const text = $("r-text").value.trim(), name = $("r-name").value.trim();
+    const msg = $("r-msg"); msg.className = "msg";
+    if (!rating) { msg.textContent = "Elige de 1 a 5 estrellas."; msg.className = "msg err"; return; }
+    if (text.length < 3) { msg.textContent = "Escribe tu opinión."; msg.className = "msg err"; return; }
+    busy = true; $("r-send").disabled = true; msg.textContent = "Guardando…";
+    try {
+      await db.doc("reviews/" + myId).set({ stars: rating, name: name.slice(0, 40), text: text.slice(0, 800), at: Date.now() });
+      msg.textContent = "¡Gracias! Tu reseña ya se ve en la página.";
+      $("rform-title").textContent = "Edita tu reseña"; $("r-send").textContent = "Guardar cambios";
+    } catch (err) {
+      msg.textContent = "No se pudo guardar: puede que no tengas permiso para escribir en esta página."; msg.className = "msg err";
+    } finally { busy = false; $("r-send").disabled = false; }
+  });
+
+  $("rlist").addEventListener("click", async e => {
+    const b = e.target.closest(".del"); if (!b || !db) return;
+    b.disabled = true;
+    try {
+      await db.doc("reviews/" + b.dataset.id).delete();
+      if (b.dataset.id === myId) { setRating(0); $("r-text").value = ""; $("rform-title").textContent = "Deja tu reseña"; $("r-send").textContent = "Publicar reseña"; }
+    } catch { b.disabled = false; b.textContent = "No se pudo borrar"; }
+  });
+
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
