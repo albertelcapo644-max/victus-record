@@ -1,0 +1,26 @@
+/* Tema de Giscus con los colores de Victus Record (oscuro + turquesa) */
+@import url("https://giscus.app/themes/transparent_dark.css");
+main {
+  --color-canvas-default: #112024;
+  --color-canvas-overlay: #112024;
+  --color-canvas-inset: #0b1416;
+  --color-canvas-subtle: #182d33;
+  --color-border-default: #1f3a41;
+  --color-border-muted: #1f3a41;
+  --color-fg-default: #e8f6f5;
+  --color-fg-muted: #8fb0b0;
+  --color-accent-fg: #2ee6d6;
+  --color-accent-emphasis: #2ee6d6;
+  --color-accent-muted: rgba(46, 230, 214, 0.4);
+  --color-accent-subtle: rgba(46, 230, 214, 0.12);
+  --color-btn-primary-bg: #2ee6d6;
+  --color-btn-primary-text: #062523;
+  --color-btn-primary-hover-bg: #6ff3e8;
+  --color-btn-primary-border: #2ee6d6;
+  --color-btn-primary-hover-border: #6ff3e8;
+  --color-btn-primary-disabled-bg: #0e4b46;
+  --color-btn-primary-disabled-text: #8fb0b0;
+  --color-btn-bg: #182d33;
+  --color-btn-border: #1f3a41;
+  --color-btn-hover-bg: #1f3a41;
+}

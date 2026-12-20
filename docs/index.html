@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Victus Record</title>
-<meta name="claude:search" content="Página de producto de Victus Record, un grabador de pantalla gratuito para Windows que graba con la tarjeta gráfica. Muestra la ventana de la aplicación, sus cuatro modos de grabación, atajos de teclado, uso de CPU, reseñas con estrellas que los visitantes pueden dejar, requisitos y la descarga del instalador. Estilo oscuro con turquesa, como una landing page de software.">
+<meta name="claude:search" content="Página de producto de Victus Record, un grabador de pantalla gratuito para Windows que graba con la tarjeta gráfica. Muestra la ventana de la aplicación, sus cuatro modos de grabación, atajos de teclado, uso de CPU, reseñas que los visitantes pueden dejar, requisitos y la descarga del instalador. Estilo oscuro con turquesa, como una landing page de software.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -168,6 +168,8 @@ kbd{flex:none;display:grid;place-items:center;width:64px;height:58px;border-radi
 .rev p{color:#d6ecea;white-space:pre-wrap;overflow-wrap:anywhere}
 .rev .mine{font-size:13px;color:var(--ac);background:var(--ac-dim);padding:2px 8px;border-radius:999px}
 .rev .del{margin-top:10px;background:none;border:0;color:var(--mute);text-decoration:underline;cursor:pointer;font-size:14px;padding:6px 0;min-height:44px}
+.gis{margin-top:28px;max-width:900px}
+.gis .msg{margin-bottom:16px}
 .empty{background:var(--card);border:1px dashed var(--line);border-radius:14px;padding:32px;text-align:center;color:var(--mute)}
 @media(max-width:860px){.rtop{grid-template-columns:minmax(0,1fr)}}
 
@@ -305,8 +307,12 @@ footer .logo{font-size:16px;margin-right:auto}
 <section class="band revs" id="resenas">
   <div class="wrap">
     <h2>Opiniones de quienes lo usan</h2>
-    <p class="lead">¿Ya lo has probado? Cuéntanos qué tal te va. Cada persona puede dejar una reseña y cambiarla cuando quiera.</p>
-    <div class="rtop">
+    <p class="lead" id="r-lead">¿Ya lo has probado? Cuéntanos qué tal te va. Cada persona puede dejar una reseña y cambiarla cuando quiera.</p>
+    <div class="gis" id="giscus-box" hidden>
+      <p class="msg">Inicia sesión con tu cuenta de GitHub (es gratis) para escribir tu opinión o reaccionar a las de otros.</p>
+      <div class="giscus"></div>
+    </div>
+    <div class="rtop" id="r-claude">
       <div>
         <div class="score" aria-live="polite">
           <b id="avg">–</b>
@@ -424,7 +430,23 @@ footer .logo{font-size:16px;margin-right:auto}
   let rating = 0, myId = null, owner = false, reviews = [], db = null, busy = false;
   // Las reseñas usan la base de datos de Claude: fuera de claude.ai (p. ej. GitHub Pages) se ocultan.
   const onClaude = !!self.claude;
-  if (!onClaude) { $("resenas").hidden = true; $("nav-resenas").hidden = true; }
+  if (!onClaude) {
+    // Web pública (GitHub Pages): reseñas con Giscus, guardadas en GitHub Discussions del repositorio.
+    $("r-claude").hidden = true;
+    $("r-lead").textContent = "¿Ya lo has probado? Cuéntanos qué tal te va: qué graba bien, qué mejorarías o en qué PC lo usas.";
+    $("giscus-box").hidden = false;
+    const g = document.createElement("script");
+    const cfg = {
+      "data-repo": "albertelcapo644-max/victus-record", "data-repo-id": "R_kgDOWbFE2A",
+      "data-category": "Announcements", "data-category-id": "DIC_kwDOWbFE2M4DN9Cr",
+      "data-mapping": "specific", "data-term": "Reseñas de Victus Record", "data-strict": "1",
+      "data-reactions-enabled": "1", "data-emit-metadata": "0", "data-input-position": "top",
+      "data-theme": new URL("giscus-theme.css", location.href).href, "data-lang": "es", "data-loading": "lazy"
+    };
+    g.src = "https://giscus.app/client.js"; g.async = true; g.crossOrigin = "anonymous";
+    for (const k in cfg) g.setAttribute(k, cfg[k]);
+    $("giscus-box").appendChild(g);
+  }
 
   $("pick").innerHTML = [1,2,3,4,5].map(n => `<button type="button" role="radio" aria-checked="false" aria-label="${n} estrella${n>1?"s":""}" data-n="${n}">★</button>`).join("");
   const setRating = n => { rating = n; for (const b of $("pick").children) { const on = +b.dataset.n <= n; b.classList.toggle("on", on); b.setAttribute("aria-checked", +b.dataset.n === n); } };
