@@ -31,7 +31,7 @@ Grabando 10 s a 1920×1080 y 60 FPS en un portátil con Intel Core i7-8750H y Ge
 
 ## Instalación
 
-Descarga `Victus Record Setup.exe` desde [Releases](../../releases/latest) y ábrelo. No necesita permisos de administrador.
+Descarga `VictusRecord-Setup.exe` desde [Releases](../../releases/latest) y ábrelo. No necesita permisos de administrador.
 
 Si Windows muestra «Windows protegió su PC», es porque el instalador no tiene firma digital: pulsa «Más información» y «Ejecutar de todas formas».
 
@@ -59,7 +59,7 @@ El instalador queda en `instalador\salida\`.
 
 ## Página web
 
-La página del producto está en [`docs/`](docs/) y se publica con GitHub Pages.
+La página del producto está en [`docs/`](docs/) y se publica con GitHub Pages: https://albertelcapo644-max.github.io/victus-record/
 
 ## Licencias
 

@@ -186,7 +186,7 @@ footer .logo{font-size:16px;margin-right:auto}
       <a href="#funciones">Funciones</a>
       <a href="#modos">Modos</a>
       <a href="#rendimiento">Rendimiento</a>
-      <a href="#resenas">Reseñas</a>
+      <a href="#resenas" id="nav-resenas">Reseñas</a>
       <a href="#descargar">Requisitos</a>
     </div>
     <a class="btn" href="#descargar">Descargar</a>
@@ -372,13 +372,14 @@ footer .logo{font-size:16px;margin-right:auto}
     <a class="logo" href="#inicio"><span class="ring"></span>Victus <b>Record</b></a>
     <span>Versión 1.0.0</span>
     <span>Incluye FFmpeg, con licencia GPL (texto incluido en el programa)</span>
+    <a href="https://github.com/albertelcapo644-max/victus-record">Código en GitHub</a>
   </div>
 </footer>
 
 <script>
 {
   // Cambia esta dirección por el enlace donde subas el instalador (por ejemplo, GitHub Releases).
-  const DOWNLOAD_URL = "";
+  const DOWNLOAD_URL = "https://github.com/albertelcapo644-max/victus-record/releases/latest/download/VictusRecord-Setup.exe";
   if (DOWNLOAD_URL) for (const id of ["dl-top", "dl-main"]) document.getElementById(id).href = DOWNLOAD_URL;
 
   const ico = {
@@ -421,6 +422,9 @@ footer .logo{font-size:16px;margin-right:auto}
   const esc = t => String(t).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const starStr = n => "★".repeat(n) + '<span class="off">' + "★".repeat(5 - n) + "</span>";
   let rating = 0, myId = null, owner = false, reviews = [], db = null, busy = false;
+  // Las reseñas usan la base de datos de Claude: fuera de claude.ai (p. ej. GitHub Pages) se ocultan.
+  const onClaude = !!self.claude;
+  if (!onClaude) { $("resenas").hidden = true; $("nav-resenas").hidden = true; }
 
   $("pick").innerHTML = [1,2,3,4,5].map(n => `<button type="button" role="radio" aria-checked="false" aria-label="${n} estrella${n>1?"s":""}" data-n="${n}">★</button>`).join("");
   const setRating = n => { rating = n; for (const b of $("pick").children) { const on = +b.dataset.n <= n; b.classList.toggle("on", on); b.setAttribute("aria-checked", +b.dataset.n === n); } };
@@ -451,7 +455,7 @@ footer .logo{font-size:16px;margin-right:auto}
     return { id, stars, name: String(d.name || "").slice(0, 40), text: d.text.slice(0, 800), at: Number(d.at) || 0 };
   }
 
-  (async () => {
+  if (onClaude) (async () => {
     const timer = setTimeout(() => { if (!db) $("count").textContent = "No se pudieron cargar las reseñas."; }, 10000);
     db = (await self.claude?.use("db")) ?? null;
     const user = (await self.claude?.use("user")) ?? null;
