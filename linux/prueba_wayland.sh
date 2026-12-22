@@ -30,6 +30,7 @@ sleep 2
 # permiso de capturas ya dado: en un escritorio real lo pregunta el sistema la primera vez
 gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore \
     --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "" "['yes']"
+timeout 100 python3 "$(dirname "$0")/medir_wayland.py" "$1"
 timeout 180 python3 "$(dirname "$0")/prueba.py" "$1" "$2"
 code=$?
 if [ $code != 0 ]; then

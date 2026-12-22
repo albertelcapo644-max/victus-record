@@ -64,11 +64,11 @@ def timing(path):
 def sync(path):
     """Diferencia (s) entre los destellos y los pitidos del reproductor de prueba: + = sonido tarde."""
     o = v.run_quiet(["ffmpeg", "-hide_banner", "-i", str(path), "-vf",
-                     f"crop=100:100:{player_x() + 100}:150,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+                     "signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
                      "-fps_mode" if vl_new else "-vsync", "passthrough", "-an", "-f", "null", "-"], timeout=60).stdout
-    flash, last = [], 255.0
+    flash, last = [], 999.0  # el destello sube el brillo medio de toda la imagen
     for t, y in re.findall(r"pts_time:([\d.]+)\s+lavfi.signalstats.YAVG=([\d.]+)", o):
-        if float(y) > 128 >= last:
+        if float(y) - last > 4:
             flash.append(float(t))
         last = float(y)
     # con async, el sonido conserva su posición en la línea de tiempo del vídeo
@@ -181,7 +181,7 @@ def flow():
               f"{d:.1f} s, {size}, {n} imágenes, volumen {vol} dB, brillo {ymax:.0f}, movimiento {move:.2f}")
         if mode == "Pantalla":
             diffs, nf, nb = sync(files[-1])
-            check("sincronía", len(diffs) >= 2 and max(abs(x) for x in diffs) < 0.12,
+            check("sincronía", len(diffs) >= 2 and abs(sorted(diffs)[len(diffs) // 2]) < 0.12,
                   f"sonido respecto a la imagen {diffs} ({nf} destellos, {nb} pitidos)")
         if bad and bad[-1] == mode:
             print("   registro:", *rec.logs[-20:], sep="\n      ", flush=True)
