@@ -1051,6 +1051,37 @@ def free_port():
 
 # --------------------------------------------------------------------------- grabación
 
+_job_object = None
+
+
+def die_with_app(proc):
+    """Si Victus se cierra de golpe, Windows cierra también ffmpeg (si no, grabaría sin fin)."""
+    global _job_object
+    if not WINDOWS:
+        return
+    k32 = ctypes.WinDLL("kernel32")
+    k32.CreateJobObjectW.restype = wt.HANDLE
+    if _job_object is None:
+        # JOBOBJECT_EXTENDED_LIMIT_INFORMATION: solo LimitFlags = KILL_ON_JOB_CLOSE
+        info = (ctypes.c_byte * (144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112))()
+        ctypes.c_uint32.from_buffer(info, 16).value = 0x2000
+        job = wt.HANDLE(k32.CreateJobObjectW(None, None))
+        k32.SetInformationJobObject(job, 9, info, ctypes.sizeof(info))
+        _job_object = job
+    k32.AssignProcessToJobObject(_job_object, wt.HANDLE(int(proc._handle)))
+
+
+def remove_file(path):
+    """Borra un temporal. Si otro programa lo tiene abierto (antivirus, miniaturas…), insiste."""
+    for _ in range(10):
+        try:
+            path.unlink(missing_ok=True)
+            return True
+        except OSError:
+            time.sleep(0.3)
+    return False  # se recogerá la próxima vez que se abra Victus
+
+
 class FFmpegJob:
     """Un proceso ffmpeg con su log y una estimación de cuándo empezó su línea de tiempo.
 
@@ -1064,6 +1095,7 @@ class FFmpegJob:
         self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stderr=subprocess.PIPE,
                                      stdout=subprocess.DEVNULL,
                                      creationflags=NO_WINDOW | ABOVE_NORMAL)
+        die_with_app(self.proc)
         threading.Thread(target=self._read_log, daemon=True).start()
 
     def _read_log(self):
@@ -1187,7 +1219,8 @@ class Segment:
             out = "[a0]"
         if n:
             aargs += ["-filter_complex", ";".join(parts), "-map", out]
-        aargs += ["-c:a", "aac", "-b:a", "192k", "-cluster_time_limit", "1000", str(self.mka)]
+        aargs += ["-c:a", "aac", "-b:a", "192k", "-cluster_time_limit", "1000", "-flush_packets", "1",
+                  str(self.mka)]
 
         self.video = FFmpegJob(vargs)
         if self.cam:  # la webcam se graba aparte y se coloca al cerrar el tramo
@@ -1280,7 +1313,7 @@ class Segment:
             has_audio = self.mka.exists() and self.mka.stat().st_size > 0
             if has_audio and "Audio:" not in run_quiet([FFMPEG, "-hide_banner", "-i", str(self.mka)]).stderr:
                 log.append("El audio no se pudo leer: se guarda solo el vídeo")
-                self.mka.unlink(missing_ok=True)
+                remove_file(self.mka)
                 has_audio = False
             args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
             if has_audio:
@@ -1297,8 +1330,8 @@ class Segment:
                 args += ["-movflags", "+faststart"]
             r = run_quiet(args + [str(self.final_mp4)], timeout=600)
             if r.returncode == 0 and self.final_mp4.exists():
-                self.mkv.unlink(missing_ok=True)
-                self.mka.unlink(missing_ok=True)
+                remove_file(self.mkv)
+                remove_file(self.mka)
                 final = self.final_mp4
                 origin = self.video.t0
                 if has_audio and self.audio_job.t0 is not None and origin is not None:
@@ -1311,9 +1344,9 @@ class Segment:
                     if err:
                         log.append("No se pudo añadir la webcam / fuentes web: " + err)
                     else:
-                        self.mkc and self.mkc.unlink(missing_ok=True)
+                        self.mkc and remove_file(self.mkc)
                         for _j, p, _w in self.web_jobs:
-                            p.unlink(missing_ok=True)
+                            remove_file(p)
             else:
                 log.append("No se pudo unir vídeo y audio: " + r.stderr.strip()[-200:])
                 final = self.mkv  # se quedan los archivos sueltos, que también se reproducen
@@ -1507,28 +1540,111 @@ class Recorder:
         if not parts:
             self.on_finished(None, code, self.logs)
             return
-        args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
-        listfile = None
+        err = join_parts(parts, final, self.cfg.get("codec") == "H.265")
+        if err is None:
+            for p in parts:
+                remove_file(p)
+            self.on_finished(final, code, self.logs)
+        else:
+            self.logs.append("No se pudieron unir los tramos: " + err)
+            self.on_finished(parts[0], code, self.logs)  # quedan los tramos sueltos
+
+
+def join_parts(parts, final, hevc=False):
+    """Une los tramos en un .mp4 sin recodificar. Devuelve None si fue bien, o el error.
+
+    Se escribe con otro nombre y se renombra al acabar: nunca queda un .mp4 a medias."""
+    tmp = final.with_name(final.stem + " (guardando).mp4")
+    args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
+    listfile = None
+    try:
         if len(parts) == 1:
             args += ["-i", str(parts[0])]
         else:
-            listfile = self.base.with_name(self.base.name + " (lista).txt")
-            listfile.write_text("".join("file '%s'\n" % str(p).replace("'", "'\\''") for p in parts),
-                                "utf-8")
+            listfile = final.with_name(final.stem + " (lista).txt")
+            listfile.write_text("".join("file '%s'\n" % str(p).replace("'", "'\\''") for p in parts), "utf-8")
             args += ["-f", "concat", "-safe", "0", "-i", str(listfile)]
-        r = run_quiet(args + ["-c", "copy", "-movflags", "+faststart", str(final)], timeout=900)
-        if listfile:
+        args += ["-c", "copy"] + (["-tag:v", "hvc1"] if hevc else [])  # hvc1: más reproductores lo abren
+        r = run_quiet(args + ["-movflags", "+faststart", str(tmp)], timeout=900)
+        if r.returncode or not tmp.exists():
+            return r.stderr.strip()[-200:] or f"código {r.returncode}"
+        for n in range(10):  # el antivirus puede tenerlo abierto un momento
             try:
-                listfile.unlink(missing_ok=True)
+                os.replace(tmp, final)
+                return None
             except OSError:
-                pass
-        if r.returncode == 0 and final.exists():
-            for p in parts:
-                p.unlink(missing_ok=True)
-            self.on_finished(final, code, self.logs)
-        else:
-            self.logs.append("No se pudieron unir los tramos: " + r.stderr.strip()[-200:])
-            self.on_finished(parts[0], code, self.logs)  # quedan los tramos sueltos
+                if n == 9:
+                    raise
+                time.sleep(0.3)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return str(e)
+    finally:
+        if listfile:
+            remove_file(listfile)
+        remove_file(tmp)
+
+
+_LEFTOVER = re.compile(r"^(Victus Record \d{4}-\d\d-\d\d \d\d-\d\d-\d\d) \(parte (\d+)\)"
+                       r"(?: \((video|audio)\))?\.(?:mkv|mka)$")
+
+
+def _media(path):
+    """(texto de ffmpeg sobre el archivo, duración en s o None)."""
+    text = run_quiet([FFMPEG, "-hide_banner", "-i", str(path)], timeout=60).stderr
+    m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", text)
+    return text, (int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None)
+
+
+def recover_recordings(folder, busy=lambda: None):
+    """Convierte a .mp4 las grabaciones que quedaron en .mkv porque Victus o el PC se cerraron antes
+    de terminar. Los .mkv van a la papelera, no se borran. busy() da la grabación en curso.
+    Devuelve los .mp4 recuperados."""
+    groups = {}
+    try:
+        for p in Path(folder).iterdir():
+            m = _LEFTOVER.match(p.name)
+            if m:
+                groups.setdefault(m[1], {}).setdefault(int(m[2]), {})[m[3] or "junto"] = p
+    except OSError:
+        return []
+    saved = []
+    for name, found in sorted(groups.items()):
+        files = [p for kinds in found.values() for p in kinds.values()]
+        try:
+            if name == busy() or time.time() - max(p.stat().st_mtime for p in files) < 10:
+                continue  # todavía se está grabando
+            final = Path(folder) / f"{name}.mp4"
+            parts, made, hevc = [], [], False
+            for n, kinds in sorted(found.items()):
+                video, audio, part = kinds.get("video"), kinds.get("audio"), kinds.get("junto")
+                if video and "Video:" in _media(video)[0]:  # el tramo no llegó a unirse con su audio
+                    part = Path(folder) / f"{name} (parte {n}) (recuperado).mkv"
+                    made.append(part)
+                    args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y", "-i", str(video)]
+                    if audio and "Audio:" in _media(audio)[0]:
+                        args += ["-i", str(audio), "-map", "0:v", "-map", "1:a"]
+                    if run_quiet(args + ["-c", "copy", str(part)], timeout=600).returncode:
+                        part = None
+                text = _media(part)[0] if part else ""
+                if "Video:" in text:
+                    parts.append(part)
+                    hevc = hevc or "Video: hevc" in text
+            if not parts:
+                continue  # nada aprovechable: no se toca
+            total = sum(_media(p)[1] or 0 for p in parts)
+            done = _media(final)[1] if final.exists() else None
+            if done is None or done < total - 2:  # si el .mp4 ya está entero, solo sobran los .mkv
+                if join_parts(parts, final, hevc) is not None:
+                    continue
+                saved.append(final)
+            for p in files:
+                to_recycle_bin(p)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        finally:
+            for p in made:
+                remove_file(p)
+    return saved
 
 
 # --------------------------------------------------------------------------- capturas de pantalla
@@ -2302,7 +2418,7 @@ class WebDialog(tk.Toplevel):
 THUMB_DIR = Path(tempfile.gettempdir()) / "Victus Record miniaturas"
 VIDEO_EXTS = (".mp4", ".mkv", ".mov")
 # archivos intermedios de una grabación en curso: no se listan
-_TEMP_PART = re.compile(r"\((video|audio|webcam|web \d+|parte \d+|lista)\)\.\w+$", re.I)
+_TEMP_PART = re.compile(r"\((video|audio|webcam|web \d+|parte \d+|lista|guardando|recuperado)\)\.\w+$", re.I)
 MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
 
 
@@ -3778,13 +3894,39 @@ class App:
             self.cam_feed.stop()
         for ws in list(self.web_procs.values()):
             ws.stop()
-        if self.recorder:
-            self.recorder.stop()
-            self.root.after(1500, self.root.destroy)
-        else:
+        if not self.recorder:
             self.root.destroy()
+            return
+        # terminar de guardar antes de salir: si no, quedaría un .mkv sin convertir
+        self.root.withdraw()
+        if self.rec_btn.state != "busy":
+            self.toggle()
+
+        def wait():
+            if self.recorder:
+                self.root.after(200, wait)
+            else:
+                self.root.after(600, self.root.destroy)
+        wait()
+
+    def recover(self):
+        """Al abrir: pasa a .mp4 lo que quedó a medias la última vez."""
+        folder = self.cfg["out_dir"]
+
+        def busy():
+            base = getattr(self.recorder, "base", None)
+            return base.name if base else None
+
+        def work():
+            saved = recover_recordings(folder, busy)
+            if saved:
+                self.root.after(0, lambda: self.toast.show(
+                    "✓ Grabación recuperada" if len(saved) == 1 else f"✓ {len(saved)} grabaciones recuperadas",
+                    "Está en «Mis grabaciones»", ACCENT, ms=5000))
+        threading.Thread(target=work, daemon=True).start()
 
     def run(self):
+        self.root.after(3000, self.recover)
         self.root.mainloop()
 
 
