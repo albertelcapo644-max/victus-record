@@ -7,7 +7,7 @@ chmod 700 "$XDG_RUNTIME_DIR"
 printf '[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\nmax_fps=60\n' > "$HOME/.config/xdg-desktop-portal-wlr/config"
 printf '[preferred]\ndefault=wlr;gtk\n' > "$HOME/.config/xdg-desktop-portal/portals.conf"
 cp "$HOME/.config/xdg-desktop-portal/portals.conf" "$HOME/.config/xdg-desktop-portal/sway-portals.conf"
-printf 'output HEADLESS-1 resolution 1920x1080\noutput * bg #335577 solid_color\nxwayland force\n' > /tmp/sway.conf
+printf 'output HEADLESS-1 resolution 1920x1080\noutput * bg #335577 solid_color\nxwayland force\nfor_window [title=".*"] floating enable\nfor_window [title="destellos"] move absolute position 1400 50\n' > /tmp/sway.conf
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 cp "$(command -v sway)" /tmp/sway-prueba  # sin permisos especiales, que Docker no admite
 /tmp/sway-prueba -c /tmp/sway.conf >/tmp/sway.log 2>&1 &
@@ -21,8 +21,6 @@ pipewire-pulse >/tmp/pulse.log 2>&1 &
 sleep 2
 pactl load-module module-null-sink sink_name=prueba >/dev/null
 pactl set-default-sink prueba
-ffmpeg -loglevel error -y -f lavfi -i sine=440:d=120 /tmp/tono2.wav
-paplay /tmp/tono2.wav &
 dbus-update-activation-environment WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR
 portal=$(ls /usr/libexec/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr 2>/dev/null | head -1)
 "$portal" -l INFO >/tmp/portal-wlr.log 2>&1 &

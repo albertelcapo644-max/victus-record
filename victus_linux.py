@@ -343,15 +343,16 @@ def portal():
 class Feed:
     """Una sola conexión con PipeWire por grabación, también durante las pausas.
 
-    GStreamer entrega las imágenes sin parar; un hilo las pasa al ffmpeg del tramo en curso y,
-    en pausa, las descarta. Volver a conectar en cada tramo es lento y a veces no llega nada.
+    Volver a conectar en cada tramo es lento y a veces no llega nada. Además, muchos escritorios
+    solo mandan una imagen cuando algo cambia: aquí se guarda la última y cada tramo la escribe
+    a su ritmo exacto, de modo que una pantalla quieta no detiene el vídeo.
     """
 
     def __init__(self, src, fps):
         self.first = threading.Event()   # ya llegan imágenes
         self.header = None
-        self.lock = threading.Lock()
-        self.target = None               # tubería del tramo en curso
+        self.latest = None               # última imagen, lista para escribir
+        self.fps = fps
         self.closed = False
         size = []
         if src["types"] == 2 and src.get("size"):  # la ventana puede cambiar de tamaño: se ajusta al inicial
@@ -361,12 +362,11 @@ class Feed:
         fd = portal().open_fd()
         r, w = os.pipe()
         _big_pipe(w)
-        # keepalive-time: repite la última imagen si la pantalla está quieta
-        args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}", "do-timestamp=true",
-                "keepalive-time=100", "always-copy=true", "!", "videorate", "skip-to-first=true", "!",
-                f"video/x-raw,framerate={fps}/1", "!", "queue", "max-size-buffers=8", "!",
+        # always-copy: devuelve enseguida la memoria al escritorio, que tiene pocas imágenes de reserva
+        args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}",
+                "always-copy=true", "!", "queue", "max-size-buffers=2", "leaky=downstream", "!",
                 "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
-                "fdsink", f"fd={w}"]
+                "fdsink", "sync=false", f"fd={w}"]
         CACHE.mkdir(parents=True, exist_ok=True)
         try:
             with open(CACHE / "gstreamer.log", "wb") as log:
@@ -381,7 +381,6 @@ class Feed:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _run(self):
-        out = path = None
         try:
             head = b""
             while not head.endswith(b"\n"):
@@ -391,50 +390,20 @@ class Feed:
                 head += c
             m = re.match(rb"YUV4MPEG2 .*?W(\d+) H(\d+)", head)
             w, h = int(m.group(1)), int(m.group(2))
-            self.header = head
-            frame = memoryview(bytearray(6 + w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)))  # «FRAME\n» + I420
+            self.header = b"YUV4MPEG2 W%d H%d F%d:1 Ip A1:1 C420\n" % (w, h, self.fps)
+            size = 6 + w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)  # «FRAME\n» + I420
             while True:
+                frame = memoryview(bytearray(size))
                 got = 0
-                while got < len(frame):
+                while got < size:
                     n = self.pipe.readinto(frame[got:])
                     if not n:
                         return
                     got += n
+                self.latest = frame
                 self.first.set()
-                with self.lock:
-                    target = self.target
-                if target != path:  # tramo nuevo
-                    if out is not None:
-                        os.close(out)
-                        out = None
-                    path = target
-                if path and out is None:
-                    try:
-                        out = os.open(path, os.O_WRONLY | os.O_NONBLOCK)  # falla si ffmpeg aún no la abrió
-                    except OSError:
-                        continue
-                    os.set_blocking(out, True)
-                    _big_pipe(out)
-                    _write(out, head)
-                if out is not None:
-                    try:
-                        _write(out, frame)
-                    except OSError:  # ffmpeg cerró el tramo
-                        os.close(out)
-                        out = None
-                        with self.lock:
-                            if self.target == path:
-                                self.target = None
-                        path = None
         finally:
             self.closed = True
-            if out is None and self.target:  # que ffmpeg no se quede esperando
-                try:
-                    out = os.open(self.target, os.O_WRONLY | os.O_NONBLOCK)
-                except OSError:
-                    pass
-            if out is not None:
-                os.close(out)
             self.pipe.close()
 
     def attach(self):
@@ -444,9 +413,31 @@ class Feed:
         fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video.y4m"
         os.mkfifo(fifo, 0o600)
         _temps.append(fifo.parent)
-        with self.lock:
-            self.target = str(fifo)
+        threading.Thread(target=self._write_segment, args=(fifo,), daemon=True).start()
         return fifo
+
+    def _write_segment(self, fifo):
+        out, end = None, time.monotonic() + 15
+        while out is None and time.monotonic() < end:
+            try:
+                out = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)  # falla si ffmpeg aún no la abrió
+            except OSError:
+                time.sleep(0.01)
+        if out is None:
+            return
+        try:
+            os.set_blocking(out, True)
+            _big_pipe(out)
+            _write(out, self.header)
+            start, n = time.monotonic(), 0
+            while not self.closed:
+                _write(out, self.latest)  # si ffmpeg se retrasa, se repite para no perder la sincronía
+                n += 1
+                time.sleep(max(0.0, start + n / self.fps - time.monotonic()))
+        except OSError:
+            pass  # ffmpeg cerró el tramo
+        finally:
+            os.close(out)
 
     def stop(self):
         if self.proc.poll() is None:

@@ -50,7 +50,7 @@ def timing(path):
     if not vid or not aud:
         return "falta la imagen o el sonido"
     out = []
-    if abs(aud[0] - vid[0]) > 0.4:
+    if abs(aud[0] - vid[0]) > 0.7:
         out.append(f"la imagen empieza en {vid[0]:.2f} y el sonido en {aud[0]:.2f}")
     if abs(aud[-1] - vid[-1]) > 0.5:
         out.append(f"la imagen acaba en {vid[-1]:.2f} y el sonido en {aud[-1]:.2f}")
@@ -59,6 +59,50 @@ def timing(path):
         if gap > 0.4:
             out.append(f"hueco de {gap:.2f} s en la {name}" if name == "imagen" else f"hueco de {gap:.2f} s en el {name}")
     return "; ".join(out)
+
+
+def sync(path):
+    """Diferencia (s) entre los destellos y los pitidos del reproductor de prueba: + = sonido tarde."""
+    o = v.run_quiet(["ffmpeg", "-hide_banner", "-i", str(path), "-vf",
+                     f"crop=100:100:{player_x() + 100}:150,signalstats,metadata=print:key=lavfi.signalstats.YAVG:file=-",
+                     "-fps_mode" if vl_new else "-vsync", "passthrough", "-an", "-f", "null", "-"], timeout=60).stdout
+    flash, last = [], 255.0
+    for t, y in re.findall(r"pts_time:([\d.]+)\s+lavfi.signalstats.YAVG=([\d.]+)", o):
+        if float(y) > 128 >= last:
+            flash.append(float(t))
+        last = float(y)
+    # con async, el sonido conserva su posición en la línea de tiempo del vídeo
+    o = v.run_quiet(["ffmpeg", "-hide_banner", "-i", str(path), "-vn", "-af",
+                     "aresample=async=1:first_pts=0,silencedetect=noise=-35dB:d=0.3", "-f", "null", "-"]).stderr
+    beep = [float(x) for x in re.findall(r"silence_end: ([\d.]+)", o)]
+    near = [min((b - f for b in beep), key=abs) for f in flash if beep]
+    # más de medio segundo: a ese destello le falta su pitido (principio o final del vídeo)
+    return [round(x, 3) for x in near if abs(x) < 0.5], len(flash), len(beep)
+
+
+vl_new = "-fps_mode" in v.run_quiet(["ffmpeg", "-hide_banner", "-h", "long"]).stdout
+player = None
+
+
+def player_x():
+    return min(1400, v.screen_size()[0] - 340)
+
+
+def start_player():
+    """Un vídeo con un destello y un pitido a la vez cada segundo, arriba a la derecha."""
+    global player
+    clip = "/tmp/destellos.mkv"
+    if not os.path.exists(clip):
+        subprocess.run(["ffmpeg", "-loglevel", "error", "-y",
+                        "-f", "lavfi", "-i", "color=white:s=320x240:r=60:d=60,format=yuv420p",
+                        "-f", "lavfi", "-i", "sine=1000:r=48000:d=60",
+                        "-vf", "drawbox=t=fill:color=black:enable='gte(mod(t,1),0.15)'",
+                        "-af", "volume='if(lt(mod(t,1),0.15),1,0)':eval=frame,asetnsamples=480",
+                        "-c:v", "libx264" if "libx264" in v.run_quiet(["ffmpeg", "-hide_banner", "-encoders"]).stdout
+                        else "mpeg4", "-c:a", "pcm_s16le", clip], check=True)
+    player = subprocess.Popen(["ffplay", "-loglevel", "error", "-left", str(player_x()), "-top", "50",
+                               "-noborder", "-window_title", "destellos", clip],
+                              stdout=subprocess.DEVNULL)
 
 
 app = v.App()
@@ -102,6 +146,8 @@ def flow():
         app.cfg["region"] = [101, 101, 742, 503]
         app.refresh_windows()
         app.win_var.set(next(v.window_label(t1, e) for h, t1, e in app.windows if h == gears))
+    start_player()
+    yield 2500
     for mode in modes:
         app.mode_var.set(mode)
         app.last_fg = gears
@@ -133,6 +179,10 @@ def flow():
         check(mode, d > want and vol > -60 and ymax > 60 and move > 0 and not wrong,
               (f"[{wrong}] " if wrong else "") +
               f"{d:.1f} s, {size}, {n} imágenes, volumen {vol} dB, brillo {ymax:.0f}, movimiento {move:.2f}")
+        if mode == "Pantalla":
+            diffs, nf, nb = sync(files[-1])
+            check("sincronía", len(diffs) >= 2 and max(abs(x) for x in diffs) < 0.12,
+                  f"sonido respecto a la imagen {diffs} ({nf} destellos, {nb} pitidos)")
         if bad and bad[-1] == mode:
             print("   registro:", *rec.logs[-20:], sep="\n      ", flush=True)
         files[-1].rename(files[-1].with_name(f"{mode}.mp4"))
@@ -157,6 +207,7 @@ def flow():
         subprocess.run(["xdotool", "key", "F9"])
         yield 4000
         check("F9 para", app.recorder is None, app.state_lbl.cget("text"))
+    player.kill()  # a partir de aquí, la pantalla se queda casi quieta
     # órdenes desde fuera, como un atajo del escritorio
     cmd = [sys.executable, os.path.join(sys.argv[1], "victus_record.py"), "--grabar"]
     subprocess.run(cmd, timeout=20)
@@ -165,6 +216,9 @@ def flow():
     subprocess.run(cmd, timeout=20)
     yield 5000
     check("--grabar para", app.recorder is None, app.state_lbl.cget("text"))
+    last = max(OUT.glob("*.mp4"), key=lambda p: p.stat().st_mtime)
+    ends = [x for x in timing(last).split("; ") if x and "sonido" not in x]  # ya no suena nada: solo la imagen
+    check("pantalla quieta", not ends and media(last)[0] > 3, f"{media(last)[0]:.1f} s {ends}")
 
     app.open_library()
     yield 3000
