@@ -29,7 +29,9 @@ portal=$(ls /usr/libexec/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr 
 sleep 1
 "$(dirname "$portal")/xdg-desktop-portal" -v >/tmp/portal.log 2>&1 &
 sleep 2
-timeout 90 python3 "$(dirname "$0")/medir_wayland.py" "$1"
+# permiso de capturas ya dado: en un escritorio real lo pregunta el sistema la primera vez
+gdbus call --session --dest org.freedesktop.impl.portal.PermissionStore --object-path /org/freedesktop/impl/portal/PermissionStore \
+    --method org.freedesktop.impl.portal.PermissionStore.SetPermission screenshot true screenshot "" "['yes']"
 timeout 180 python3 "$(dirname "$0")/prueba.py" "$1" "$2"
 code=$?
 if [ $code != 0 ]; then

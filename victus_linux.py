@@ -13,6 +13,7 @@ audio, ventanas y atajos:
 import atexit
 import ctypes
 import ctypes.util
+import fcntl
 import functools
 import os
 import re
@@ -327,7 +328,6 @@ class Portal:
 
 
 _portal = None
-_gst = []  # procesos de GStreamer abiertos
 
 
 def portal():
@@ -340,45 +340,157 @@ def portal():
     return _portal
 
 
-def _pipewire_input(src, fps):
-    """Arranca GStreamer, que escribe el vídeo de PipeWire en una tubería con nombre."""
-    for p in _gst:
-        if p.poll() is None:
-            p.kill()
-    _gst.clear()
-    fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video.y4m"
-    os.mkfifo(fifo, 0o600)
-    fd = portal().open_fd()
-    size = []
-    if src["types"] == 2 and src.get("size"):  # la ventana puede cambiar de tamaño: se ajusta al inicial
-        w, h = (max(2, int(v) // 2 * 2) for v in src["size"])
-        size = ["!", "videoscale", "add-borders=true", "!",
-                f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1"]
-    # keepalive-time: repite la última imagen si la pantalla está quieta
-    args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}", "do-timestamp=true",
-            "keepalive-time=100", "always-copy=true", "!", "videorate", "skip-to-first=true", "!",
-            f"video/x-raw,framerate={fps}/1", "!", "queue", "max-size-buffers=8", "!",
-            "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
-            "filesink", f"location={fifo}", "buffer-mode=unbuffered"]
-    CACHE.mkdir(parents=True, exist_ok=True)
-    with open(CACHE / "gstreamer.log", "wb") as log:
-        p = subprocess.Popen(args, pass_fds=(fd,), stdout=log, stderr=log)
-    os.close(fd)
-    _gst.append(p)
+class Feed:
+    """Una sola conexión con PipeWire por grabación, también durante las pausas.
 
-    def clean():
-        p.wait()
-        shutil.rmtree(fifo.parent, ignore_errors=True)
+    GStreamer entrega las imágenes sin parar; un hilo las pasa al ffmpeg del tramo en curso y,
+    en pausa, las descarta. Volver a conectar en cada tramo es lento y a veces no llega nada.
+    """
 
-    threading.Thread(target=clean, daemon=True).start()
-    return ["-f", "yuv4mpegpipe", "-i", str(fifo)]
+    def __init__(self, src, fps):
+        self.first = threading.Event()   # ya llegan imágenes
+        self.header = None
+        self.lock = threading.Lock()
+        self.target = None               # tubería del tramo en curso
+        self.closed = False
+        size = []
+        if src["types"] == 2 and src.get("size"):  # la ventana puede cambiar de tamaño: se ajusta al inicial
+            w, h = (max(2, int(v) // 2 * 2) for v in src["size"])
+            size = ["!", "videoscale", "add-borders=true", "!",
+                    f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1"]
+        fd = portal().open_fd()
+        r, w = os.pipe()
+        _big_pipe(w)
+        # keepalive-time: repite la última imagen si la pantalla está quieta
+        args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}", "do-timestamp=true",
+                "keepalive-time=100", "always-copy=true", "!", "videorate", "skip-to-first=true", "!",
+                f"video/x-raw,framerate={fps}/1", "!", "queue", "max-size-buffers=8", "!",
+                "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
+                "fdsink", f"fd={w}"]
+        CACHE.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(CACHE / "gstreamer.log", "wb") as log:
+                self.proc = subprocess.Popen(args, pass_fds=(fd, w), stdout=log, stderr=log)
+        except OSError:
+            os.close(r)
+            raise ValueError("Falta GStreamer: instala gst-launch-1.0")
+        finally:
+            os.close(fd)
+            os.close(w)
+        self.pipe = os.fdopen(r, "rb", buffering=0)
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        out = path = None
+        try:
+            head = b""
+            while not head.endswith(b"\n"):
+                c = self.pipe.read(1)
+                if not c:
+                    return
+                head += c
+            m = re.match(rb"YUV4MPEG2 .*?W(\d+) H(\d+)", head)
+            w, h = int(m.group(1)), int(m.group(2))
+            self.header = head
+            frame = memoryview(bytearray(6 + w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)))  # «FRAME\n» + I420
+            while True:
+                got = 0
+                while got < len(frame):
+                    n = self.pipe.readinto(frame[got:])
+                    if not n:
+                        return
+                    got += n
+                self.first.set()
+                with self.lock:
+                    target = self.target
+                if target != path:  # tramo nuevo
+                    if out is not None:
+                        os.close(out)
+                        out = None
+                    path = target
+                if path and out is None:
+                    try:
+                        out = os.open(path, os.O_WRONLY | os.O_NONBLOCK)  # falla si ffmpeg aún no la abrió
+                    except OSError:
+                        continue
+                    os.set_blocking(out, True)
+                    _big_pipe(out)
+                    _write(out, head)
+                if out is not None:
+                    try:
+                        _write(out, frame)
+                    except OSError:  # ffmpeg cerró el tramo
+                        os.close(out)
+                        out = None
+                        with self.lock:
+                            if self.target == path:
+                                self.target = None
+                        path = None
+        finally:
+            self.closed = True
+            if out is None and self.target:  # que ffmpeg no se quede esperando
+                try:
+                    out = os.open(self.target, os.O_WRONLY | os.O_NONBLOCK)
+                except OSError:
+                    pass
+            if out is not None:
+                os.close(out)
+            self.pipe.close()
+
+    def attach(self):
+        """Tubería con nombre de la que leerá el ffmpeg de un tramo."""
+        if self.closed:
+            raise ValueError("Se dejó de compartir la pantalla")
+        fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video.y4m"
+        os.mkfifo(fifo, 0o600)
+        _temps.append(fifo.parent)
+        with self.lock:
+            self.target = str(fifo)
+        return fifo
+
+    def stop(self):
+        if self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+
+_feed = None
+_temps = []
+
+
+def _big_pipe(fd):
+    try:
+        fcntl.fcntl(fd, 1031, 1 << 20)  # F_SETPIPE_SZ: 1 MB
+    except OSError:
+        pass
+
+
+def _write(fd, data):
+    data = memoryview(data)
+    while data:
+        data = data[os.write(fd, data):]
+
+
+def _pipewire_input(_src, _fps):
+    if _feed is None:
+        raise ValueError("No se está compartiendo la pantalla")
+    return ["-f", "yuv4mpegpipe", "-i", str(_feed.attach())]
 
 
 @atexit.register
-def _cleanup():
-    for p in _gst:
-        if p.poll() is None:
-            p.kill()
+def stop_feed():
+    """Al terminar la grabación: primero GStreamer y después el permiso (quita el icono de «compartiendo»)."""
+    global _feed
+    feed, _feed = _feed, None
+    if feed:
+        feed.stop()
+        portal().close()
+    while _temps:
+        shutil.rmtree(_temps.pop(), ignore_errors=True)
 
 
 def prepare_source(app, src, go):
@@ -386,30 +498,46 @@ def prepare_source(app, src, go):
     if src["kind"] != "portal":
         go(src)
         return
+    fps = int(app.fps_var.get())
     app.rec_btn.set_state("busy")
     app.set_status("Elige qué compartir en el aviso del sistema…")
     key = f"portal_token_{src['types']}"
-    token = app.cfg.get(key) if src["types"] == 1 else None  # la ventana se elige cada vez
+    saved = app.cfg.get(key) if src["types"] == 1 else None  # la ventana se elige cada vez
 
     def fail(msg):
         app.rec_btn.set_state("idle")
         app.set_status(msg, G["RED"])
         app.notify_error("No se pudo grabar", msg)
 
-    def ready(node, size, new_token):
-        if new_token:
-            app.cfg[key] = new_token
+    def ready(node, size, token):
+        if token:
+            app.cfg[key] = token
             app.save_cfg()
         app.rec_btn.set_state("idle")
         go(dict(src, node=node, size=size))
 
     def work():
+        global _feed
         try:
-            res = portal().start(src["types"], src["cursor"], token)
+            stop_feed()
+            node, size, token = portal().start(src["types"], src["cursor"], saved)
+            for attempt in range(3):
+                # el cambio de texto también sirve para que haya algo nuevo que capturar
+                app.root.after(0, app.set_status, "Preparando la grabación" + "." * (attempt + 1))
+                if attempt == 2 and token:  # último intento: pedir de nuevo la pantalla, sin preguntar
+                    node, size, token = portal().start(src["types"], src["cursor"], token)
+                feed = Feed(dict(src, node=node, size=size), fps)
+                if feed.first.wait(4):
+                    break
+                feed.stop()
+            else:
+                portal().close()
+                raise ValueError("No llega la imagen de la pantalla compartida")
+            _feed = feed
         except Exception as e:
             app.root.after(0, fail, str(e))
         else:
-            app.root.after(0, ready, *res)
+            app.root.after(0, ready, node, size, token)
 
     threading.Thread(target=work, daemon=True).start()
 
@@ -841,6 +969,27 @@ def install(g):
     g["DEFAULT_OUT"] = _user_videos()
     g["SOUND_DIR"], g["THUMB_DIR"] = CACHE / "sonidos", CACHE / "miniaturas"
     g["FFMPEG"] = g["FFMPEG_NV"] = "ffmpeg"
+
+    # ffmpeg 4 no pide poca latencia a PulseAudio y el sonido le llegaba con segundos de retraso
+    os.environ.setdefault("PULSE_LATENCY_MSEC", "50")
+
+    # Wayland: al terminar (o si no llega a empezar) se deja de compartir la pantalla
+    rec = g["Recorder"]
+    rec_init, rec_start = rec.__init__, rec.start
+
+    def recorder_init(self, cfg, on_finished):
+        def finished(*a):
+            stop_feed()
+            on_finished(*a)
+        rec_init(self, cfg, finished if WAYLAND else on_finished)
+
+    def recorder_start(self):
+        try:
+            rec_start(self)
+        except Exception:
+            stop_feed()
+            raise
+    rec.__init__, rec.start = recorder_init, recorder_start
 
     # codificador VAAPI (Intel y AMD)
     base_args = g["encoder_args"]

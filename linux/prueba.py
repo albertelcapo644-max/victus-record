@@ -40,6 +40,27 @@ def media(path):
             float(vol.group(1)) if vol else -99, ymax, sum(ydif) / max(1, len(ydif)), len(ydif))
 
 
+def timing(path):
+    """Problemas de tiempo: sonido incompleto, que empieza tarde, o huecos en la imagen."""
+    def pts(kind):
+        o = v.run_quiet(["ffprobe", "-v", "error", "-select_streams", kind, "-show_entries", "packet=pts_time",
+                         "-of", "csv=p=0", str(path)]).stdout
+        return sorted(float(x.strip(", ")) for x in o.split() if x.strip(", ") not in ("", "N/A"))
+    vid, aud = pts("v"), pts("a")
+    if not vid or not aud:
+        return "falta la imagen o el sonido"
+    out = []
+    if abs(aud[0] - vid[0]) > 0.4:
+        out.append(f"la imagen empieza en {vid[0]:.2f} y el sonido en {aud[0]:.2f}")
+    if abs(aud[-1] - vid[-1]) > 0.5:
+        out.append(f"la imagen acaba en {vid[-1]:.2f} y el sonido en {aud[-1]:.2f}")
+    for name, t in (("imagen", vid), ("sonido", aud)):
+        gap = max((b - a for a, b in zip(t, t[1:])), default=9)
+        if gap > 0.4:
+            out.append(f"hueco de {gap:.2f} s en la {name}" if name == "imagen" else f"hueco de {gap:.2f} s en el {name}")
+    return "; ".join(out)
+
+
 app = v.App()
 r = app.root
 
@@ -108,7 +129,9 @@ def flow():
             continue
         d, size, vol, ymax, move, n = media(files[-1])
         want = 3.5 if mode == "Pantalla" else 1.7
-        check(mode, d > want and vol > -60 and ymax > 60 and move > 0,
+        wrong = timing(files[-1])
+        check(mode, d > want and vol > -60 and ymax > 60 and move > 0 and not wrong,
+              (f"[{wrong}] " if wrong else "") +
               f"{d:.1f} s, {size}, {n} imágenes, volumen {vol} dB, brillo {ymax:.0f}, movimiento {move:.2f}")
         if bad and bad[-1] == mode:
             print("   registro:", *rec.logs[-20:], sep="\n      ", flush=True)
