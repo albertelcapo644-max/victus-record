@@ -356,7 +356,7 @@ def _pipewire_input(src, fps):
                 f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1"]
     # keepalive-time: repite la última imagen si la pantalla está quieta
     args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}", "do-timestamp=true",
-            "keepalive-time=100", "always-copy=true", "!", "videorate", "!",
+            "keepalive-time=100", "always-copy=true", "!", "videorate", "skip-to-first=true", "!",
             f"video/x-raw,framerate={fps}/1", "!", "queue", "max-size-buffers=8", "!",
             "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
             "filesink", f"location={fifo}", "buffer-mode=unbuffered"]
@@ -526,12 +526,16 @@ def probe_system(monitor=0):
 
 # --------------------------------------------------------------------------- audio y cámara
 
+# sin fragment_size, ffmpeg 4 recibe el sonido en trozos de varios segundos
+PULSE = ["-f", "pulse", "-fragment_size", "9600"]
+
+
 class PulseLoopback:
     """Lo que suena en los altavoces: ffmpeg lee el «monitor» de la salida predeterminada."""
 
     def ffmpeg_input(self, _port):
         sink = _out(["pactl", "get-default-sink"]).strip()
-        return ["-f", "pulse", "-i",
+        return PULSE + ["-i",
                 sink + ".monitor" if sink else "@DEFAULT_MONITOR@"]
 
     def start(self, _port, _alive=None):
@@ -555,7 +559,7 @@ def list_mics():
 
 
 def mic_input_args(device):
-    return ["-f", "pulse", "-i", device]
+    return PULSE + ["-i", device]
 
 
 def list_cams():
@@ -725,7 +729,28 @@ def to_recycle_bin(path):
             return
     except (OSError, subprocess.TimeoutExpired):
         pass
-    raise OSError("no se pudo mover a la papelera")
+    # sin gio, o en discos que no admite: la papelera personal, según la norma de freedesktop
+    path = Path(path).resolve()
+    trash = Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "Trash"
+    for d in ("files", "info"):
+        (trash / d).mkdir(parents=True, exist_ok=True, mode=0o700)
+    if path.stat().st_dev != trash.stat().st_dev:
+        raise OSError("este disco no tiene papelera")  # copiar un vídeo grande bloquearía la ventana
+    name, i = path.name, 1
+    while True:
+        try:
+            info = open(trash / "info" / f"{name}.trashinfo", "x", encoding="utf-8")
+            break
+        except FileExistsError:
+            i += 1
+            name = f"{path.stem} {i}{path.suffix}"
+    with info:
+        info.write(f"[Trash Info]\nPath={urllib.parse.quote(str(path))}\nDeletionDate={time.strftime('%Y-%m-%dT%H:%M:%S')}\n")
+    try:
+        shutil.move(str(path), str(trash / "files" / name))
+    except OSError:
+        (trash / "info" / f"{name}.trashinfo").unlink(missing_ok=True)
+        raise
 
 
 # --------------------------------------------------------------------------- una sola copia

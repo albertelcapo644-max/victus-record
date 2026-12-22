@@ -1,8 +1,8 @@
 # Victus Record
 
-Grabador de pantalla para Windows que graba con la tarjeta gráfica, no con el procesador.
+Grabador de pantalla para Windows y Linux que graba con la tarjeta gráfica, no con el procesador.
 
-**[⬇ Descargar el instalador](../../releases/latest)** · Windows 10 (2004 o posterior) y Windows 11, 64 bits
+**[⬇ Descargar el instalador](../../releases/latest)** · Windows 10 (2004 o posterior) y Windows 11, 64 bits · [Linux](#linux)
 
 ## Funciones
 
@@ -34,6 +34,38 @@ Grabando 10 s a 1920×1080 y 60 FPS en un portátil con Intel Core i7-8750H y Ge
 Descarga `VictusRecord-Setup.exe` desde [Releases](../../releases/latest) y ábrelo. No necesita permisos de administrador.
 
 Si Windows muestra «Windows protegió su PC», es porque el instalador no tiene firma digital: pulsa «Más información» y «Ejecutar de todas formas».
+
+## Linux
+
+La versión de Linux es nueva: si algo falla, abre un [issue](../../issues) con lo que salga en «Vídeo → Ver diagnóstico».
+
+**Ubuntu, Debian y Mint:** descarga el `.deb` de [Releases](../../releases/latest) e instálalo:
+
+```bash
+sudo apt install ./victus-record_*_all.deb
+```
+
+**Fedora, Arch y openSUSE:** descarga el `.tar.gz`, descomprímelo y ejecuta `./instalar.sh` dentro de la carpeta. Pide `sudo` para instalar los programas que falten. Para desinstalar: `./instalar.sh --quitar`.
+
+En Fedora, el FFmpeg que viene de serie no lleva x264. Victus Record usa otro codificador, pero la calidad mejora con el FFmpeg completo de [RPM Fusion](https://rpmfusion.org).
+
+### Diferencias con Windows
+
+- Codifica con NVIDIA (NVENC), con Intel o AMD (VA-API) o con el procesador.
+- Todavía no hay fuentes web ni icono junto al reloj: al cerrar la ventana se cierra el programa.
+- Los avisos flotantes no salen mientras grabas, porque aparecerían en el vídeo.
+
+### Wayland
+
+- El sistema te pregunta qué pantalla o ventana quieres compartir.
+- El modo Región no está disponible.
+- Los programas no pueden registrar atajos globales. Crea tú los atajos en los ajustes de teclado de tu escritorio, con estos comandos (Victus Record tiene que estar abierto):
+
+| Atajo | Comando |
+|---|---|
+| F9 | `victus-record --grabar` |
+| F8 | `victus-record --pausar` |
+| F10 | `victus-record --capturar` |
 
 ## Ejecutar desde el código
 

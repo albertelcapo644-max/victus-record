@@ -6,6 +6,7 @@ mkdir -p "$XDG_RUNTIME_DIR" "$HOME/.config/xdg-desktop-portal-wlr" "$HOME/.confi
 chmod 700 "$XDG_RUNTIME_DIR"
 printf '[screencast]\nchooser_type=none\noutput_name=HEADLESS-1\nmax_fps=60\n' > "$HOME/.config/xdg-desktop-portal-wlr/config"
 printf '[preferred]\ndefault=wlr;gtk\n' > "$HOME/.config/xdg-desktop-portal/portals.conf"
+cp "$HOME/.config/xdg-desktop-portal/portals.conf" "$HOME/.config/xdg-desktop-portal/sway-portals.conf"
 printf 'output HEADLESS-1 resolution 1920x1080\noutput * bg #335577 solid_color\nxwayland force\n' > /tmp/sway.conf
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 cp "$(command -v sway)" /tmp/sway-prueba  # sin permisos especiales, que Docker no admite
@@ -28,6 +29,7 @@ portal=$(ls /usr/libexec/xdg-desktop-portal-wlr /usr/lib/xdg-desktop-portal-wlr 
 sleep 1
 "$(dirname "$portal")/xdg-desktop-portal" -v >/tmp/portal.log 2>&1 &
 sleep 2
+timeout 90 python3 "$(dirname "$0")/medir_wayland.py" "$1"
 timeout 180 python3 "$(dirname "$0")/prueba.py" "$1" "$2"
 code=$?
 if [ $code != 0 ]; then
