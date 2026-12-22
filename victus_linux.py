@@ -33,6 +33,7 @@ except ImportError:  # sin python-xlib no hay atajos globales ni lista de ventan
     X = XK = Xatom = xdisplay = xerror = None
 
 WAYLAND = os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+SESSION = "wayland" if WAYLAND else "x11"
 CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "victus-record"
 G = {}  # variables globales de victus_record.py
 
@@ -102,6 +103,12 @@ def window_exists(d, wid):
 def window_minimized(d, wid):
     st = _prop(d, d.create_resource_object("window", wid), "_NET_WM_STATE")
     return st is not None and d.intern_atom("_NET_WM_STATE_HIDDEN") in st
+
+
+@_x(0)
+def _parent(d, wid):
+    """La ventana que ve el sistema es la que envuelve a la de Tk."""
+    return d.create_resource_object("window", wid).query_tree().parent.id
 
 
 @_x("")
@@ -505,7 +512,7 @@ def probe_system(monitor=0):
     for n, (good, err) in res.items():
         lines.append(f"[{'OK' if good else 'FALLA'}] {n}" + ("" if good else "\n    " +
                      err.replace(str(Path.home()), "~").replace("\n", "\n    ")))
-    return ok, {"wgc": True, "nv_direct": True, "vaapi": node}, "\n".join(lines) + "\n"
+    return ok, {"wgc": True, "nv_direct": True, "vaapi": node, "session": SESSION}, "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------- audio y cámara
@@ -780,7 +787,7 @@ def install(g):
         g[name] = me[name]
     g["_grab_gdi"], g["_grab_wgc"] = _grab_screen, _grab_x11
     g["LoopbackAudio"], g["pyaudio"] = PulseLoopback, True
-    g["toplevel_hwnd"] = lambda root: root.winfo_id()
+    g["toplevel_hwnd"] = lambda root: _parent(root.winfo_id()) or root.winfo_id()
     g["bubble_transparency"] = lambda top, key: None
     g["overlay_style"] = lambda win: None
     g["dark_title_bar"] = lambda root: None
@@ -849,7 +856,13 @@ def install(g):
 
 def _patch_app(g):
     App = g["App"]
-    init, setup, source = App.__init__, App.setup_styles, App.build_source
+    init, setup, source, load = App.__init__, App.setup_styles, App.build_source, App.load_cfg
+
+    def load_cfg(self):
+        cfg = load(self)
+        if (cfg.get("capture") or {}).get("session") != SESSION:
+            cfg["capture"] = None  # se ha pasado de X11 a Wayland o al revés: volver a comprobar
+        return cfg
 
     def setup_styles(self):
         import tkinter.font
@@ -877,6 +890,8 @@ def _patch_app(g):
         return {"kind": "portal", "types": 2, "cursor": mode == "Ventana"}, mode
 
     App.setup_styles, App.__init__, App.build_source = setup_styles, new_init, build_source
+    App.load_cfg = load_cfg
+    App.edit_web = lambda self, s: None  # fuentes web: todavía no disponibles
     if WAYLAND:
         App.GAME_AUTO = "El sistema te preguntará qué ventana grabar"
         App.MODE_HINTS = {

@@ -25,12 +25,6 @@ jobs:
           desktop-file-validate /usr/share/applications/victus-record.desktop
       - name: Probar en X11
         run: sh linux/prueba_x11.sh /usr/share/victus-record resultados/x11
-      - name: Probar en Wayland
-        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
-        run: |
-          pulseaudio --kill || true
-          sudo apt-get install -yq sway xwayland pipewire pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
-          mkdir -p "$HOME/run" && XDG_RUNTIME_DIR="$HOME/run" dbus-run-session -- sh linux/prueba_wayland.sh /usr/share/victus-record resultados/wayland
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -39,14 +33,17 @@ jobs:
             resultados
             linux/salida
   otras:
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - image: fedora:latest
-            prep: dnf install -y xorg-x11-server-Xvfb openbox xdotool pulseaudio glx-utils xsetroot which tar
-          - image: archlinux:latest
-            prep: pacman -Syu --noconfirm xorg-server-xvfb openbox xdotool pulseaudio mesa-utils xorg-xsetroot
+          - name: fedora
+            image: fedora:latest
+            prep: dnf install -yq --setopt=install_weak_deps=False xorg-x11-server-Xvfb openbox xdotool glx-utils xsetroot diffutils tar pipewire-pulseaudio wireplumber dbus-daemon dbus-tools sway xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
+          - name: arch
+            image: archlinux:latest
+            prep: pacman -Syu --noconfirm xorg-server-xvfb openbox xdotool mesa-utils xorg-xsetroot pipewire pipewire-pulse wireplumber sway xorg-xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     timeout-minutes: 15
@@ -56,12 +53,15 @@ jobs:
         run: |
           mkdir /tmp/v && cp victus_*.py linux/instalar.sh linux/victus-record.desktop /tmp/v/
           cp logo/victus-record-icono.svg /tmp/v/victus-record.svg
-          sh /tmp/v/instalar.sh
           ${{ matrix.prep }}
+          sh /tmp/v/instalar.sh
       - name: Probar en X11
-        run: sh linux/prueba_x11.sh "$HOME/.local/share/victus-record" resultados
+        run: dbus-run-session -- sh linux/prueba_x11.sh "$HOME/.local/share/victus-record" resultados/x11
+      - name: Probar en Wayland
+        if: ${{ !cancelled() }}
+        run: XDG_RUNTIME_DIR=/tmp/run-wl dbus-run-session -- sh linux/prueba_wayland.sh "$HOME/.local/share/victus-record" resultados/wayland
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: resultados-${{ strategy.job-index }}
+          name: resultados-${{ matrix.name }}
           path: resultados

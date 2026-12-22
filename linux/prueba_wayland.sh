@@ -30,6 +30,6 @@ sleep 2
 timeout 180 python3 "$(dirname "$0")/prueba.py" "$1" "$2"
 code=$?
 if [ $code != 0 ]; then
-    tail -n 25 /tmp/sway.log /tmp/portal-wlr.log /tmp/portal.log /tmp/wireplumber.log "$HOME/.cache/victus-record/gstreamer.log"
+    tail -n 25 /tmp/sway.log /tmp/portal-wlr.log /tmp/portal.log /tmp/wireplumber.log /tmp/pipewire.log "$HOME/.cache/victus-record/gstreamer.log"
 fi
 exit $code

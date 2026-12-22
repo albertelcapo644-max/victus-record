@@ -54,7 +54,7 @@ try:
 except ImportError:  # el grabador funciona sin audio del sistema
     pyaudio = None
 
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 FROZEN = getattr(sys, "frozen", False)  # True en la versión instalada (.exe)
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
 if FROZEN:  # instalado: la configuración va a %APPDATA%\Victus Record
@@ -2606,7 +2606,7 @@ class App:
         self.recorder = None
         self.t0 = 0
 
-        self.root = tk.Tk()
+        self.root = tk.Tk() if WINDOWS else tk.Tk(className="victus-record")
         self.S = self.root.winfo_fpixels("1i") / 96
         if self.S < 1:  # pantallas que declaran menos de 96 ppp (pasa en algunos Linux)
             self.S = 1

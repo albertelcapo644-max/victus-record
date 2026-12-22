@@ -1,7 +1,7 @@
 ; Instalador de Victus Record (Inno Setup 6).  Se compila con crear_instalador.ps1
 
 #define AppName "Victus Record"
-#define AppVersion "1.0.0"
+#define AppVersion "1.1.0"
 #define AppExe "Victus Record.exe"
 
 [Setup]

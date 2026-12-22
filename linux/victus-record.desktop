@@ -8,6 +8,7 @@ Comment[es]=Graba la pantalla, ventanas y juegos
 Exec=victus-record
 Icon=victus-record
 Terminal=false
+StartupWMClass=victus-record
 Categories=AudioVideo;Video;Recorder;
 Keywords=screen;record;pantalla;grabar;captura;
 Actions=Grabar;Capturar;

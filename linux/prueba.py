@@ -110,6 +110,8 @@ def flow():
         want = 3.5 if mode == "Pantalla" else 1.7
         check(mode, d > want and vol > -60 and ymax > 60 and move > 0,
               f"{d:.1f} s, {size}, {n} imágenes, volumen {vol} dB, brillo {ymax:.0f}, movimiento {move:.2f}")
+        if bad and bad[-1] == mode:
+            print("   registro:", *rec.logs[-20:], sep="\n      ", flush=True)
         files[-1].rename(files[-1].with_name(f"{mode}.mp4"))
     check("no quedan archivos temporales", not [p for p in OUT.iterdir() if "(" in p.name],
           str([p.name for p in OUT.iterdir() if "(" in p.name]))

@@ -5,7 +5,17 @@ unset WAYLAND_DISPLAY
 Xvfb :77 -screen 0 1920x1080x24 >/dev/null 2>&1 &
 sleep 2
 openbox >/dev/null 2>&1 &
-pulseaudio --start --exit-idle-time=-1 2>/dev/null
+if command -v pulseaudio >/dev/null; then
+    pulseaudio --start --exit-idle-time=-1 2>/dev/null
+else
+    export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/run-$(id -u)}"
+    mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR"
+    pipewire >/dev/null 2>&1 &
+    sleep 1
+    wireplumber >/dev/null 2>&1 &
+    pipewire-pulse >/dev/null 2>&1 &
+    sleep 1
+fi
 sleep 1
 pactl load-module module-null-sink sink_name=prueba >/dev/null
 pactl set-default-sink prueba
