@@ -11,7 +11,7 @@ icon="$data/icons/hicolor/scalable/apps/victus-record.svg"
 desktop="$data/applications/victus-record.desktop"
 
 if [ "${1:-}" = "--quitar" ]; then
-    rm -f "${app:?}/victus_record.py" "$app/victus_linux.py" "$bin/victus-record" "$icon" "$desktop"
+    rm -f "${app:?}/victus_record.py" "$app/victus_linux.py" "$app/victus_pipewire.py" "$bin/victus-record" "$icon" "$desktop"
     rm -rf "${app:?}/__pycache__"
     rmdir "$app" 2>/dev/null || true
     echo "Victus Record desinstalado."
@@ -24,26 +24,26 @@ echo "Instalando los programas que necesita Victus Record…"
 if command -v apt-get >/dev/null; then
     $sudo apt-get install -y python3 python3-tk python3-pil python3-pil.imagetk python3-xlib python3-gi \
         ffmpeg pulseaudio-utils x11-xserver-utils xclip wl-clipboard xdg-utils \
-        gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
+        libpipewire-0.3-0
 elif command -v dnf >/dev/null; then
     # el ffmpeg completo está en RPM Fusion; si no lo tienes, Fedora trae ffmpeg-free
     command -v ffmpeg >/dev/null || $sudo dnf install -y ffmpeg-free openh264
     $sudo dnf install -y python3 python3-tkinter python3-pillow python3-pillow-tk python3-xlib python3-gobject \
         pulseaudio-utils xrandr xclip wl-clipboard xdg-utils \
-        gstreamer1 pipewire-gstreamer gstreamer1-plugins-base-tools gstreamer1-plugins-good
+        pipewire-libs
 elif command -v pacman >/dev/null; then
     $sudo pacman -S --needed --noconfirm python tk python-pillow python-xlib python-gobject ffmpeg libpulse \
-        xorg-xrandr xclip wl-clipboard xdg-utils gstreamer gst-plugin-pipewire gst-plugins-base gst-plugins-good
+        xorg-xrandr xclip wl-clipboard xdg-utils libpipewire
 elif command -v zypper >/dev/null; then
     $sudo zypper install -y python3 python3-tk python3-Pillow python3-Pillow-tk python3-python-xlib \
         python3-gobject ffmpeg pulseaudio-utils xrandr xclip wl-clipboard xdg-utils \
-        gstreamer gstreamer-plugin-pipewire gstreamer-plugins-base gstreamer-plugins-good
+        libpipewire-0_3-0
 else
     echo "No reconozco tu distribución: instala a mano lo que indica el LÉEME." >&2
 fi
 
 mkdir -p "$app" "$bin" "$(dirname "$icon")" "$(dirname "$desktop")"
-cp victus_record.py victus_linux.py "$app/"
+cp victus_record.py victus_linux.py victus_pipewire.py "$app/"
 printf '#!/bin/sh\nexec python3 "%s/victus_record.py" "$@"\n' "$app" > "$bin/victus-record"
 chmod +x "$bin/victus-record"
 cp victus-record.svg "$icon"

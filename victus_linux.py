@@ -5,7 +5,7 @@ victus_record.py llama a install() al cargarse y aquí se sustituyen sus funcion
 audio, ventanas y atajos:
   * X11:     ffmpeg x11grab (pantalla, región o una ventana) y atajos globales con Xlib.
   * Wayland: el permiso de compartir pantalla del sistema (xdg-desktop-portal) entrega la imagen
-             por PipeWire; GStreamer la pasa a ffmpeg.
+             por PipeWire; victus_pipewire.py la lee y se pasa a ffmpeg.
   * Audio:   PulseAudio, o PipeWire con su compatibilidad con PulseAudio.
   * Vídeo:   NVENC (NVIDIA), VAAPI (Intel y AMD) o el procesador.
 """
@@ -348,32 +348,25 @@ class Feed:
     a su ritmo exacto, de modo que una pantalla quieta no detiene el vídeo.
     """
 
-    def __init__(self, src, fps):
+    def __init__(self, node, fps):
         self.first = threading.Event()   # ya llegan imágenes
-        self.header = None
         self.latest = None               # última imagen, lista para escribir
+        self.count = 0                   # imágenes recibidas
         self.fps = fps
+        self.input = None                # formato, para ffmpeg
         self.closed = False
-        size = []
-        if src["types"] == 2 and src.get("size"):  # la ventana puede cambiar de tamaño: se ajusta al inicial
-            w, h = (max(2, int(v) // 2 * 2) for v in src["size"])
-            size = ["!", "videoscale", "add-borders=true", "!",
-                    f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1"]
         fd = portal().open_fd()
         r, w = os.pipe()
         _big_pipe(w)
-        # always-copy: devuelve enseguida la memoria al escritorio, que tiene pocas imágenes de reserva
-        args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}",
-                "always-copy=true", "!", "queue", "max-size-buffers=2", "leaky=downstream", "!",
-                "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
-                "fdsink", "sync=false", f"fd={w}"]
         CACHE.mkdir(parents=True, exist_ok=True)
         try:
-            with open(CACHE / "gstreamer.log", "wb") as log:
-                self.proc = subprocess.Popen(args, pass_fds=(fd, w), stdout=log, stderr=log)
+            with open(CACHE / "pipewire.log", "wb") as log:
+                self.proc = subprocess.Popen(
+                    [sys.executable, str(Path(__file__).with_name("victus_pipewire.py")), str(fd), str(node)],
+                    pass_fds=(fd,), stdin=subprocess.DEVNULL, stdout=w, stderr=log)
         except OSError:
             os.close(r)
-            raise ValueError("Falta GStreamer: instala gst-launch-1.0")
+            raise
         finally:
             os.close(fd)
             os.close(w)
@@ -388,10 +381,10 @@ class Feed:
                 if not c:
                     return
                 head += c
-            m = re.match(rb"YUV4MPEG2 .*?W(\d+) H(\d+)", head)
-            w, h = int(m.group(1)), int(m.group(2))
-            self.header = b"YUV4MPEG2 W%d H%d F%d:1 Ip A1:1 C420\n" % (w, h, self.fps)
-            size = 6 + w * h + 2 * ((w + 1) // 2) * ((h + 1) // 2)  # «FRAME\n» + I420
+            w, h, fmt = head.decode().split()
+            self.input = ["-f", "rawvideo", "-pixel_format", fmt, "-video_size", f"{w}x{h}",
+                          "-framerate", str(self.fps)]
+            size = int(w) * int(h) * 4
             while True:
                 frame = memoryview(bytearray(size))
                 got = 0
@@ -401,16 +394,18 @@ class Feed:
                         return
                     got += n
                 self.latest = frame
+                self.count += 1
                 self.first.set()
         finally:
             self.closed = True
+            self.first.set()  # que nadie se quede esperando
             self.pipe.close()
 
     def attach(self):
         """Tubería con nombre de la que leerá el ffmpeg de un tramo."""
         if self.closed:
             raise ValueError("Se dejó de compartir la pantalla")
-        fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video.y4m"
+        fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video"
         os.mkfifo(fifo, 0o600)
         _temps.append(fifo.parent)
         threading.Thread(target=self._write_segment, args=(fifo,), daemon=True).start()
@@ -428,7 +423,6 @@ class Feed:
         try:
             os.set_blocking(out, True)
             _big_pipe(out)
-            _write(out, self.header)
             start, n = time.monotonic(), 0
             while not self.closed:
                 _write(out, self.latest)  # si ffmpeg se retrasa, se repite para no perder la sincronía
@@ -469,12 +463,12 @@ def _write(fd, data):
 def _pipewire_input(_src, _fps):
     if _feed is None:
         raise ValueError("No se está compartiendo la pantalla")
-    return ["-f", "yuv4mpegpipe", "-i", str(_feed.attach())]
+    return _feed.input + ["-i", str(_feed.attach())]
 
 
 @atexit.register
 def stop_feed():
-    """Al terminar la grabación: primero GStreamer y después el permiso (quita el icono de «compartiendo»)."""
+    """Al terminar la grabación: primero PipeWire y después el permiso (quita el icono de «compartiendo»)."""
     global _feed
     feed, _feed = _feed, None
     if feed:
@@ -517,8 +511,8 @@ def prepare_source(app, src, go):
                 app.root.after(0, app.set_status, "Preparando la grabación" + "." * (attempt + 1))
                 if attempt == 2 and token:  # último intento: pedir de nuevo la pantalla, sin preguntar
                     node, size, token = portal().start(src["types"], src["cursor"], token)
-                feed = Feed(dict(src, node=node, size=size), fps)
-                if feed.first.wait(4):
+                feed = Feed(node, fps)
+                if feed.first.wait(4) and not feed.closed:
                     break
                 feed.stop()
             else:
@@ -584,6 +578,13 @@ def gpu_names():
             if re.search(r"VGA|3D controller|Display controller", l)]
 
 
+def _loads(lib):
+    try:
+        return bool(ctypes.CDLL(lib))
+    except OSError:
+        return False
+
+
 def _distro():
     try:
         return re.search(r'^PRETTY_NAME="?([^"\n]+)', Path("/etc/os-release").read_text(), re.M).group(1)
@@ -599,8 +600,7 @@ def probe_system(monitor=0):
     null = ["-f", "null", "-"]
     res, node = {}, None
     if WAYLAND:
-        missing = [n for n in ("pipewiresrc", "videorate", "videoconvert", "y4menc")
-                   if not _out(["gst-inspect-1.0", n])]
+        missing = [] if _loads("libpipewire-0.3.so.0") else ["libpipewire"]
         try:
             ver = portal().prop(Portal.CAST, "version")
         except ValueError as e:

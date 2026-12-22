@@ -9,7 +9,7 @@ mkdir -p "$out" linux/build
 
 # ---- .deb
 d=linux/build/deb
-install -Dm644 -t "$d/usr/share/victus-record" victus_record.py victus_linux.py
+install -Dm644 -t "$d/usr/share/victus-record" victus_record.py victus_linux.py victus_pipewire.py
 install -Dm755 linux/victus-record "$d/usr/bin/victus-record"
 install -Dm644 linux/victus-record.desktop "$d/usr/share/applications/victus-record.desktop"
 install -Dm644 logo/victus-record-icono.svg "$d/usr/share/icons/hicolor/scalable/apps/victus-record.svg"
@@ -22,7 +22,7 @@ Maintainer: Victus Record <albertelcapo644-max@users.noreply.github.com>
 Homepage: https://github.com/albertelcapo644-max/victus-record
 Section: video
 Priority: optional
-Depends: python3 (>= 3.9), python3-tk, python3-pil, python3-pil.imagetk, python3-xlib, python3-gi, ffmpeg, pulseaudio-utils, x11-xserver-utils, xdg-utils, gstreamer1.0-tools, gstreamer1.0-pipewire, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
+Depends: python3 (>= 3.9), python3-tk, python3-pil, python3-pil.imagetk, python3-xlib, python3-gi, ffmpeg, pulseaudio-utils, x11-xserver-utils, xdg-utils, libpipewire-0.3-0t64 | libpipewire-0.3-0
 Recommends: xclip, wl-clipboard
 Description: Grabador de pantalla
  Graba la pantalla, una ventana, una zona o un juego con el sonido del
@@ -33,7 +33,7 @@ dpkg-deb --build --root-owner-group "$d" "$out/victus-record_${version}_all.deb"
 # ---- .tar.gz
 t="linux/build/victus-record-$version"
 mkdir -p "$t"
-cp victus_record.py victus_linux.py linux/instalar.sh linux/victus-record.desktop "$t/"
+cp victus_record.py victus_linux.py victus_pipewire.py linux/instalar.sh linux/victus-record.desktop "$t/"
 cp logo/victus-record-icono.svg "$t/victus-record.svg"
 chmod +x "$t/instalar.sh"
 tar -C linux/build --owner=0 --group=0 -czf "$out/victus-record-$version-linux.tar.gz" "victus-record-$version"
