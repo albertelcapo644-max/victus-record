@@ -1,0 +1,23 @@
+[Desktop Entry]
+Type=Application
+Name=Victus Record
+GenericName=Screen recorder
+GenericName[es]=Grabador de pantalla
+Comment=Record your screen, windows and games
+Comment[es]=Graba la pantalla, ventanas y juegos
+Exec=victus-record
+Icon=victus-record
+Terminal=false
+Categories=AudioVideo;Video;Recorder;
+Keywords=screen;record;pantalla;grabar;captura;
+Actions=Grabar;Capturar;
+
+[Desktop Action Grabar]
+Name=Start or stop recording
+Name[es]=Empezar o parar de grabar
+Exec=victus-record --grabar
+
+[Desktop Action Capturar]
+Name=Take a screenshot
+Name[es]=Capturar pantalla
+Exec=victus-record --capturar

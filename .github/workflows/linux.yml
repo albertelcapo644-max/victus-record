@@ -1,0 +1,67 @@
+name: Linux
+on:
+  push:
+    branches: [linux, main]
+    paths: ["victus_*.py", "linux/**", "logo/**", ".github/workflows/linux.yml"]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ubuntu:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Crear los paquetes
+        run: sh linux/crear_paquetes.sh
+      - name: Instalar el .deb
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq ./linux/salida/*.deb xvfb openbox xdotool pulseaudio mesa-utils xclip desktop-file-utils x11-xserver-utils
+          desktop-file-validate /usr/share/applications/victus-record.desktop
+      - name: Probar en X11
+        run: sh linux/prueba_x11.sh /usr/share/victus-record resultados/x11
+      - name: Probar en Wayland
+        if: ${{ !cancelled() && matrix.os == 'ubuntu-24.04' }}
+        run: |
+          pulseaudio --kill || true
+          sudo apt-get install -yq sway xwayland pipewire pipewire-pulse wireplumber xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
+          mkdir -p "$HOME/run" && XDG_RUNTIME_DIR="$HOME/run" dbus-run-session -- sh linux/prueba_wayland.sh /usr/share/victus-record resultados/wayland
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultados-${{ matrix.os }}
+          path: |
+            resultados
+            linux/salida
+  otras:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: fedora:latest
+            prep: dnf install -y xorg-x11-server-Xvfb openbox xdotool pulseaudio glx-utils xsetroot which tar
+          - image: archlinux:latest
+            prep: pacman -Syu --noconfirm xorg-server-xvfb openbox xdotool pulseaudio mesa-utils xorg-xsetroot
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Instalar con instalar.sh
+        run: |
+          mkdir /tmp/v && cp victus_*.py linux/instalar.sh linux/victus-record.desktop /tmp/v/
+          cp logo/victus-record-icono.svg /tmp/v/victus-record.svg
+          sh /tmp/v/instalar.sh
+          ${{ matrix.prep }}
+      - name: Probar en X11
+        run: sh linux/prueba_x11.sh "$HOME/.local/share/victus-record" resultados
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: resultados-${{ strategy.job-index }}
+          path: resultados

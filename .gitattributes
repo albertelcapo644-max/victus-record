@@ -1,0 +1,4 @@
+*.sh text eol=lf
+*.py text eol=lf
+*.desktop text eol=lf
+linux/victus-record text eol=lf

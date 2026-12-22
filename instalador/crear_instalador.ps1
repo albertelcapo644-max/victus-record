@@ -7,7 +7,8 @@ $root = Split-Path $PSScriptRoot -Parent
 Write-Host "1/3  Compilando el .exe con PyInstaller..." -ForegroundColor Cyan
 python -m PyInstaller --noconfirm --clean --windowed --name "Victus Record" `
     --icon "$PSScriptRoot\victus.ico" --distpath dist --workpath build --specpath build `
-    --collect-binaries pyaudiowpatch --exclude-module numpy --exclude-module matplotlib `
+    --collect-binaries pyaudiowpatch --collect-all webview --collect-all clr_loader --collect-all pythonnet `
+    --exclude-module numpy --exclude-module matplotlib `
     "$root\victus_record.py"
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller falló" }
 

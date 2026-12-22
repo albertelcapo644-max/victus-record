@@ -23,18 +23,26 @@ import collections
 import ctypes
 import ctypes.wintypes as wt
 import json
+import math
 import os
+import platform
 import re
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
 import tkinter as tk
+import wave
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, ttk
+
+WINDOWS = sys.platform == "win32"  # en Linux, victus_linux.py sustituye lo propio de Windows
+if WINDOWS:
+    import winsound
 
 try:
     from PIL import Image, ImageGrab, ImageTk
@@ -55,10 +63,11 @@ if FROZEN:  # instalado: la configuración va a %APPDATA%\Victus Record
 else:
     DATA_DIR = APP_DIR
 CONFIG_FILE = DATA_DIR / "config.json"
+DIAG_FILE = DATA_DIR / "diagnostico.txt"  # informe de la última comprobación
 DEFAULT_OUT = Path.home() / "Videos" / "Grabaciones"
 
-NO_WINDOW = 0x08000000
-ABOVE_NORMAL = 0x00008000
+NO_WINDOW = 0x08000000 if WINDOWS else 0
+ABOVE_NORMAL = 0x00008000 if WINDOWS else 0
 
 # La versión instalada lleva su propio ffmpeg (8.1.1) y lo usa para todo. Al ejecutarlo
 # desde el código se usa el ffmpeg del PATH y el 8.1.1 de ffmpeg-nvenc solo para NVENC.
@@ -80,6 +89,91 @@ QUALITY = {"Alta": 20, "Media": 25, "Baja": 30}  # menor = mejor calidad, más M
 def run_quiet(args, timeout=15):
     return subprocess.run(args, capture_output=True, text=True, encoding="utf-8",
                           errors="replace", timeout=timeout, creationflags=NO_WINDOW)
+
+
+# ---- lo que depende del sistema (victus_linux.py trae la versión de Linux de cada una)
+
+def open_path(path):
+    """Abre un archivo o carpeta con su programa predeterminado."""
+    os.startfile(path)
+
+
+def reveal_path(path):
+    """Muestra el archivo seleccionado en el explorador."""
+    subprocess.Popen(["explorer", "/select,", str(path)])
+
+
+def play_wav(path):
+    winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+
+
+def screen_size():
+    """Tamaño de la pantalla principal."""
+    m = ctypes.windll.user32.GetSystemMetrics
+    return m(0), m(1)
+
+
+def virtual_screen():
+    """(x, y, ancho, alto) del escritorio que forman todas las pantallas."""
+    m = ctypes.windll.user32.GetSystemMetrics
+    return m(76), m(77), m(78), m(79)
+
+
+def foreground_window():
+    return ctypes.windll.user32.GetForegroundWindow()
+
+
+def window_exists(hwnd):
+    return bool(ctypes.windll.user32.IsWindow(hwnd))
+
+
+def window_minimized(hwnd):
+    return bool(ctypes.windll.user32.IsIconic(hwnd))
+
+
+def toplevel_hwnd(root):
+    """Identificador de la ventana principal para el sistema."""
+    return ctypes.windll.user32.GetParent(root.winfo_id())
+
+
+def mic_input_args(device):
+    return ["-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={device}"]
+
+
+def cam_input_args(device, fast):
+    src = ["-f", "dshow", "-rtbufsize", "64M"]
+    if fast:
+        src += ["-vcodec", "mjpeg", "-video_size", f"{CAM_W}x{CAM_H}", "-framerate", "30"]
+    return src + ["-i", f"video={device}"]
+
+
+def bubble_transparency(top, key):
+    """Hace transparente el color key de la burbuja de la webcam."""
+    top.attributes("-transparentcolor", key)
+
+
+def bubble_shape(top, mask):
+    """Recorta la ventana con la máscara (solo en Linux; en Windows basta el color)."""
+
+
+def overlay_style(win):
+    """Aviso flotante: deja pasar los clics, no roba el foco y no sale en las grabaciones."""
+    u32 = ctypes.windll.user32
+    hwnd = u32.GetParent(win.winfo_id())
+    ex = u32.GetWindowLongPtrW(wt.HWND(hwnd), -20)
+    # WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE: sin clics, sin barra de tareas
+    u32.SetWindowLongPtrW(wt.HWND(hwnd), -20, ex | 0x20 | 0x80 | 0x8000000)
+    u32.SetWindowDisplayAffinity(wt.HWND(hwnd), 0x11)  # WDA_EXCLUDEFROMCAPTURE
+
+
+def bind_wheel(widget, callback):
+    """callback(+1) al girar la rueda hacia arriba, callback(-1) hacia abajo."""
+    widget.bind("<MouseWheel>", lambda e: callback(1 if e.delta > 0 else -1))
+
+
+def prepare_source(app, src, go):
+    """Paso previo a grabar (en Linux con Wayland, el permiso del sistema). Después llama a go(src)."""
+    go(src)
 
 
 MONITOR_RECTS = []  # (izq, arriba, der, abajo) de cada pantalla, en píxeles reales
@@ -210,10 +304,7 @@ class WebcamFeed:
         threading.Thread(target=self._run, daemon=True).start()
 
     def _open(self, fast):
-        src = ["-f", "dshow", "-rtbufsize", "64M"]
-        if fast:
-            src += ["-vcodec", "mjpeg", "-video_size", f"{CAM_W}x{CAM_H}", "-framerate", "30"]
-        src += ["-i", f"video={self.device}"]
+        src = cam_input_args(self.device, fast)
         vf = [] if fast else ["-vf", f"scale={CAM_W}:{CAM_H}"]
         return subprocess.Popen([FFMPEG, "-hide_banner", "-loglevel", "error"] + src + vf +
                                 ["-pix_fmt", "rgb24", "-f", "rawvideo", "-"],
@@ -292,14 +383,14 @@ class CamBubble:
         self.top.overrideredirect(True)
         self.top.attributes("-topmost", True)
         self.top.configure(bg=self.KEY)
-        self.top.attributes("-transparentcolor", self.KEY)
+        bubble_transparency(self.top, self.KEY)
         self.label = tk.Label(self.top, bg=self.KEY, bd=0, cursor="fleur")
         self.label.pack()
         self.photo, self.shown_id, self._mask_key = None, -1, None
         self.label.bind("<ButtonPress-1>", self._press)
         self.label.bind("<B1-Motion>", self._drag)
         self.label.bind("<ButtonRelease-1>", lambda _e: self.on_change())
-        self.label.bind("<MouseWheel>", self._wheel)
+        bind_wheel(self.label, self._wheel)
         self.place()
         self._loop()
 
@@ -312,8 +403,8 @@ class CamBubble:
         w, h = self.size()
         pos = self.cfg.get("cam_pos")
         if not pos:  # por defecto: abajo a la derecha de la pantalla principal
-            u32 = ctypes.windll.user32
-            pos = [u32.GetSystemMetrics(0) - w - 40, u32.GetSystemMetrics(1) - h - 100]
+            sw, sh = screen_size()
+            pos = [sw - w - 40, sh - h - 100]
             self.cfg["cam_pos"] = pos
         self.top.geometry(f"{w}x{h}+{int(pos[0])}+{int(pos[1])}")
         self.shown_id = -1  # redibujar con el nuevo tamaño
@@ -332,8 +423,8 @@ class CamBubble:
         self.cfg["cam_pos"] = [x, y]
         self.top.geometry(f"+{x}+{y}")
 
-    def _wheel(self, e):
-        w = int(self.cfg.get("cam_size", 260)) + (20 if e.delta > 0 else -20)
+    def _wheel(self, step):
+        w = int(self.cfg.get("cam_size", 260)) + 20 * step
         self.set_size(w)
         self.on_change()
 
@@ -368,6 +459,7 @@ class CamBubble:
             self._ring = shape_ring(shape, w, h, ACCENT)
             kc = tuple(int(self.KEY[i:i + 2], 16) for i in (1, 3, 5))
             self._bg = Image.new("RGB", (w, h), kc)
+            bubble_shape(self.top, self._mask)
         out = Image.composite(img, self._bg, self._mask.point(lambda v: 255 if v > 127 else 0))
         out.paste(self._ring, (0, 0), self._ring)
         self.photo = ImageTk.PhotoImage(out)
@@ -378,6 +470,123 @@ class CamBubble:
             self.top.destroy()
         except tk.TclError:
             pass
+
+
+# --------------------------------------------------------------------------- fuentes web (como en OBS)
+
+WEB_TITLE = "Victus Web · "
+try:
+    import importlib.util
+    WEBVIEW_OK = importlib.util.find_spec("webview") is not None
+except Exception:
+    WEBVIEW_OK = False
+# El mismo CSS que OBS pone por defecto en sus fuentes de navegador: fondo transparente.
+OBS_CSS = "body { background-color: rgba(0, 0, 0, 0) !important; margin: 0px auto; overflow: hidden; }"
+
+
+def run_web_source(spec_json):
+    """Proceso aparte para una fuente web: ventana sin bordes, transparente y siempre encima.
+
+    Usa WebView2 (el motor de Edge, incluido en Windows 10/11) a través de pywebview.
+    """
+    spec = json.loads(spec_json)
+    import webview  # solo en este proceso: no carga nada en la ventana principal
+    u32, k32 = ctypes.windll.user32, ctypes.windll.kernel32
+    title = WEB_TITLE + spec["id"]
+    # tamaño pedido a pywebview (lógico, ya corregido por la ventana principal); la posición
+    # exacta la pone la ventana principal moviéndola
+    w, h = (int(v) for v in spec["req"])
+    win = webview.create_window(title, spec["url"], x=0, y=0, width=w, height=h, frameless=True,
+                                on_top=True, transparent=True, easy_drag=True, shadow=False,
+                                focus=False, min_size=(60, 40))
+    css = OBS_CSS + "\n" + spec.get("css", "")
+    # además del CSS, un cuadradito de 8 px casi transparente (2-3 %) que cambia 4 veces por
+    # segundo: así la captura de Windows recibe imágenes aunque la página esté quieta (si no,
+    # ffmpeg se queda esperando). Con 1 px Windows no lo cuenta como cambio.
+    js = ("(function(){var s=document.createElement('style');s.textContent=%s;"
+          "(document.head||document.documentElement).appendChild(s);"
+          "var k=document.createElement('div');k.style.cssText='position:fixed;right:0;bottom:0;"
+          "width:8px;height:8px;pointer-events:none;z-index:2147483647';"
+          "document.documentElement.appendChild(k);var t=0;setInterval(function(){t^=1;"
+          "k.style.background=t?'rgba(0,0,0,0.02)':'rgba(0,0,0,0.03)';},250);})();") % json.dumps(css)
+
+    def on_loaded():
+        try:
+            win.evaluate_js(js)
+        except Exception:
+            pass
+
+    win.events.loaded += on_loaded
+
+    def setup():
+        hwnd = 0
+        for _ in range(200):
+            hwnd = u32.FindWindowW(None, title)
+            if hwnd:
+                break
+            time.sleep(0.05)
+        if hwnd:
+            u32.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+            ex = u32.GetWindowLongPtrW(hwnd, -20)
+            u32.SetWindowLongPtrW(hwnd, -20, ctypes.c_ssize_t(ex | 0x80))  # WS_EX_TOOLWINDOW: fuera de la barra de tareas
+
+        # si Victus Record se cierra (o se cuelga), esta ventana también
+        hp = k32.OpenProcess(0x00100000, False, int(spec["ppid"]))  # SYNCHRONIZE
+        if hp:
+            k32.WaitForSingleObject(hp, 0xFFFFFFFF)
+            win.destroy()
+
+    store = DATA_DIR / "web"
+    store.mkdir(parents=True, exist_ok=True)
+    # sin modo privado: si inicias sesión en una página (chat, alertas), se recuerda
+    webview.start(setup, private_mode=False, storage_path=str(store))
+
+
+class WebSource:
+    """Una fuente web abierta desde la ventana principal (su ventana vive en otro proceso)."""
+
+    def __init__(self, spec):
+        self.spec = spec
+        self.proc = None
+
+    def start(self):
+        s = dict(self.spec, ppid=os.getpid())
+        if FROZEN:
+            args = [sys.executable, "--web-source", json.dumps(s)]
+        else:
+            pyw = Path(sys.executable).with_name("pythonw.exe")
+            args = [str(pyw if pyw.exists() else sys.executable), str(Path(__file__).resolve()),
+                    "--web-source", json.dumps(s)]
+        self.proc = subprocess.Popen(args, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def hwnd(self):
+        return ctypes.windll.user32.FindWindowW(None, WEB_TITLE + self.spec["id"]) if self.alive() else 0
+
+    def rect(self):
+        h = self.hwnd()
+        if not h:
+            return None
+        r = wt.RECT()
+        ctypes.windll.user32.GetWindowRect(h, ctypes.byref(r))
+        return (r.left, r.top, r.right, r.bottom)
+
+    def move(self, x, y):
+        """Mueve la ventana a píxeles reales de pantalla. Solo la mueve: cambiarle el tamaño
+        desde aquí le quitaría la transparencia (para otro tamaño se vuelve a abrir)."""
+        hw = self.hwnd()
+        if not hw:
+            return False
+        return bool(ctypes.windll.user32.SetWindowPos(
+            wt.HWND(hw), wt.HWND(-1), int(x), int(y), 0, 0, 0x0001 | 0x0010))  # NOSIZE, NOACTIVATE
+
+    def stop(self):
+        if self.alive():
+            self.proc.kill()
+        self.proc = None
 
 
 # --------------------------------------------------------------------------- ventanas
@@ -411,9 +620,9 @@ def window_title(hwnd):
     return buf.value
 
 
-def is_capturable_window(hwnd):
+def is_capturable_window(hwnd, minimized=False):
     u32 = ctypes.windll.user32
-    if not hwnd or not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd):
+    if not hwnd or not u32.IsWindowVisible(hwnd) or (u32.IsIconic(hwnd) and not minimized):
         return False
     if u32.GetWindowLongW(hwnd, -20) & 0x80:  # WS_EX_TOOLWINDOW
         return False
@@ -429,7 +638,8 @@ def list_windows(exclude=()):
     proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wt.HWND, wt.LPARAM)
 
     def cb(hwnd, _lp):
-        if hwnd not in exclude and is_capturable_window(hwnd):
+        # también las minimizadas: los juegos a pantalla completa se minimizan al salir de ellos
+        if hwnd not in exclude and is_capturable_window(hwnd, minimized=True):
             exe = _window_exe(hwnd)
             if exe.lower() not in _SKIP_EXES:
                 found.append((hwnd, window_title(hwnd), exe))
@@ -448,9 +658,7 @@ class RegionSelector:
     """Oscurece las pantallas y deja dibujar un rectángulo con el ratón. Esc cancela."""
 
     def __init__(self, root, on_done, S):
-        u32 = ctypes.windll.user32
-        self.vx, self.vy = u32.GetSystemMetrics(76), u32.GetSystemMetrics(77)
-        vw, vh = u32.GetSystemMetrics(78), u32.GetSystemMetrics(79)
+        self.vx, self.vy, vw, vh = virtual_screen()
         self.on_done, self.S, self.start, self.rect = on_done, S, None, None
         self.top = tk.Toplevel(root)
         self.top.overrideredirect(True)
@@ -465,6 +673,7 @@ class RegionSelector:
         self.cv.bind("<B1-Motion>", self._drag)
         self.cv.bind("<ButtonRelease-1>", self._release)
         self.top.bind("<Escape>", lambda _e: self._finish(None))
+        self.cv.bind("<Button-3>", lambda _e: self._finish(None))
         self.top.focus_force()
 
     def _press(self, e):
@@ -527,6 +736,57 @@ def region_crop(src):
     return l, t, (mr - ml) - l - w, (mb - mt) - t - h
 
 
+# Cómo se captura en este PC (lo decide probe_system):
+#   wgc        Windows Graphics Capture; si no funciona se usa GDI (compatible, más lento)
+#   nv_direct  NVENC acepta la imagen directamente de la GPU; si no, pasa por la RAM
+CAPTURE = {"wgc": True, "nv_direct": True}
+
+
+def window_rect(hwnd):
+    """Rectángulo visible de una ventana (sin la sombra)."""
+    r = wt.RECT()
+    if ctypes.windll.dwmapi.DwmGetWindowAttribute(wt.HWND(hwnd), 9, ctypes.byref(r), ctypes.sizeof(r)):
+        ctypes.windll.user32.GetWindowRect(wt.HWND(hwnd), ctypes.byref(r))
+    return r.left, r.top, r.right, r.bottom
+
+
+def fullscreen_monitor(hwnd):
+    """Índice del monitor que la ventana cubre entero, o None si no está a pantalla completa."""
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+    u32 = ctypes.WinDLL("user32")  # instancia propia: sus tipos no afectan al resto del programa
+    u32.MonitorFromWindow.restype = ctypes.c_void_p
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    if not u32.GetMonitorInfoW(ctypes.c_void_p(u32.MonitorFromWindow(wt.HWND(hwnd), 2)), ctypes.byref(mi)):
+        return None
+    if u32.GetWindowLongW(wt.HWND(hwnd), -16) & 0xC00000 == 0xC00000:
+        return None  # con barra de título: ventana maximizada, no pantalla completa
+    m = mi.rcMonitor
+    l, t, r, b = window_rect(hwnd)
+    if l > m.left or t > m.top or r < m.right or b < m.bottom:
+        return None
+    list_monitors()  # el juego puede haber cambiado la resolución
+    return monitor_of_rect((m.left, m.top, m.right, m.bottom))
+
+
+def gdi_rect(src):
+    """Zona de la pantalla que corresponde a la fuente, recortada al escritorio y con lados pares."""
+    kind = src.get("kind", "monitor")
+    if kind in ("window", "game"):
+        l, t, r, b = window_rect(src["hwnd"])
+    elif kind == "region":
+        l, t, r, b = src["rect"]
+    else:
+        l, t, r, b = monitor_rect(src.get("idx", 0))
+    vx, vy, vw, vh = virtual_screen()
+    l, t, r, b = max(l, vx), max(t, vy), min(r, vx + vw), min(b, vy + vh)
+    w, h = (r - l) // 2 * 2, (b - t) // 2 * 2
+    if w < 16 or h < 16:
+        raise ValueError("La ventana está minimizada o fuera de la pantalla")
+    return l, t, w, h
+
+
 def capture_source(src, fps):
     """Fuente de vídeo según el modo. Devuelve (args de entrada, filtro, ¿frames en GPU?).
 
@@ -542,6 +802,11 @@ def capture_source(src, fps):
         # Windows Graphics Capture no une monitores: para el escritorio entero se usa GDI
         return (["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "1", "-i", "desktop"],
                 "crop=trunc(iw/2)*2:trunc(ih/2)*2", False)
+    if not CAPTURE["wgc"]:
+        l, t, w, h = gdi_rect(src)
+        return (["-f", "gdigrab", "-framerate", str(fps), "-draw_mouse", "0" if kind == "game" or src.get("game") else "1",
+                 "-offset_x", str(l), "-offset_y", str(t), "-video_size", f"{w}x{h}", "-i", "desktop"],
+                "null", False)
     cap = f"gfxcapture=max_framerate={fps}"
     if kind == "region":
         cl, ct, cr, cb = region_crop(src)
@@ -552,7 +817,9 @@ def capture_source(src, fps):
         cap += (f":hwnd={src['hwnd']}:capture_cursor={cursor}:width=-2:height=-2"
                 ":resize_mode=scale_aspect")
     else:
-        cap += f":monitor_idx={src.get('idx', 0)}:capture_cursor=1"
+        cap += f":monitor_idx={src.get('idx', 0)}:capture_cursor={0 if src.get('game') else 1}"
+        if src.get("game"):  # se adapta si el juego cambia la resolución de la pantalla
+            cap += ":width=-2:height=-2:resize_mode=scale_aspect"
     return [], cap, True
 
 
@@ -561,7 +828,7 @@ def video_pipeline(method, src, fps):
     if isinstance(src, int):
         src = {"kind": "monitor", "idx": src}
     inp, vf, on_gpu = capture_source(src, fps)
-    if method == "nvenc":
+    if method == "nvenc" and (CAPTURE["nv_direct"] or not on_gpu):
         # Copia cero: la textura capturada va directa a NVENC, que convierte el color en la GPU.
         return inp, vf
     # Quick Sync / x264: se baja a RAM (barato) -> conversión rápida a NV12
@@ -589,22 +856,81 @@ def encoder_args(method, codec, q):
 
 
 METHOD_NAMES = {"nvenc": "NVIDIA NVENC (GPU)", "amf": "AMD AMF (GPU)", "qsv": "Intel Quick Sync (GPU)",
-                "x264": "x264 (CPU)"}
+                "x264": "Procesador (x264)"}
 
 
-def detect_best_method(monitor=0):
-    """Prueba cada método 1 s y devuelve el primero que funciona."""
-    for method in ("nvenc", "amf", "qsv", "x264"):
-        inp, vf = video_pipeline(method, monitor, 30)
-        args = [ffmpeg_for(method), "-hide_banner", "-loglevel", "error", "-y"] + inp + [
-                "-filter_complex", vf, "-t", "1"] + encoder_args(method, "H.264", 25) + \
-               ["-f", "null", "-"]
+def gpu_names():
+    """Tarjetas gráficas y versión del driver (del registro de Windows), para el diagnóstico."""
+    import winreg
+    base = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    names = []
+    for i in range(16):
         try:
-            if run_quiet(args, timeout=20).returncode == 0:
-                return method
-        except subprocess.TimeoutExpired:
-            pass
-    return None
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, f"{base}\\{i:04d}") as k:
+                text = (f"{winreg.QueryValueEx(k, 'DriverDesc')[0]} "
+                        f"(driver {winreg.QueryValueEx(k, 'DriverVersion')[0]})")
+        except OSError:
+            continue
+        if text not in names:
+            names.append(text)
+    return names
+
+
+def _probe(args, timeout=20):
+    """Ejecuta una prueba de ffmpeg. Devuelve (¿funciona?, texto del error)."""
+    try:
+        r = run_quiet(args, timeout=timeout)
+        return r.returncode == 0, r.stderr.strip()[:700] or f"código {r.returncode}"
+    except subprocess.TimeoutExpired:
+        return False, f"sin respuesta en {timeout} s"
+    except OSError as e:
+        return False, f"no se pudo ejecutar ffmpeg: {e}"
+
+
+def probe_system(monitor=0):
+    """Prueba por separado la captura y los codificadores, para que un fallo no tape al otro.
+
+    Devuelve (codificadores que funcionan, del más ligero al más pesado; ajustes de CAPTURE;
+    informe de texto).
+    """
+    head = ["-hide_banner", "-loglevel", "error", "-y"]
+    null = ["-f", "null", "-"]
+    grab = f"gfxcapture=max_framerate=30:monitor_idx={max(0, monitor)}:capture_cursor=1"
+    l, t, w, h = gdi_rect({"kind": "monitor", "idx": max(0, monitor)})
+    tests = {
+        "captura Windows": [FFMPEG] + head + ["-filter_complex", grab + ",hwdownload,format=bgra",
+                                              "-frames:v", "1"] + null,
+        "captura GDI": [FFMPEG] + head + ["-f", "gdigrab", "-offset_x", str(l), "-offset_y", str(t),
+                                          "-video_size", f"{w}x{h}", "-i", "desktop", "-frames:v", "1"] + null,
+        "nvenc directo": [FFMPEG_NV] + head + ["-filter_complex", grab, "-frames:v", "1"] +
+                         encoder_args("nvenc", "H.264", 25) + null,
+    }
+    for m in METHOD_NAMES:  # imagen sintética: no depende de la pantalla
+        tests[m] = [ffmpeg_for(m)] + head + ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-vf",
+                    "format=nv12", "-frames:v", "15"] + encoder_args(m, "H.264", 25) + null
+    res = {}
+
+    def run(name):
+        res[name] = _probe(tests[name])
+
+    threads = [threading.Thread(target=run, args=(n,), daemon=True) for n in tests]
+    for th in threads:
+        th.start()
+    for th in threads:
+        th.join()
+    if not res["captura Windows"][0]:  # segundo intento a solas, por si fue por ir todo a la vez
+        run("captura Windows")
+    caps = {"wgc": res["captura Windows"][0], "nv_direct": res["nvenc directo"][0]}
+    can_capture = caps["wgc"] or res["captura GDI"][0]
+    ok = [m for m in METHOD_NAMES if res[m][0]] if can_capture else []
+    lines = [f"{APP_NAME} - diagnóstico {datetime.now():%Y-%m-%d %H:%M}",
+             f"Windows {platform.version()}  ·  pantalla {w}x{h}",
+             "Gráficas: " + (", ".join(gpu_names()) or "ninguna"), ""]
+    for n in tests:
+        good, err = res[n]
+        lines.append(f"[{'OK' if good else 'FALLA'}] {n}" + ("" if good else "\n    " +
+                     err.replace(str(Path.home()), "~").replace("\n", "\n    ")))
+    return ok, caps, "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------- audio del sistema
@@ -801,6 +1127,8 @@ class Segment:
         self.cam = cfg.get("cam")  # webcam a superponer después (modos Ventana / Juego)
         self.cam_job = None
         self.mkc = None
+        self.webs = cfg.get("webs") or []  # fuentes web a superponer después (Ventana / Juego)
+        self.web_jobs = []                 # [(job, archivo, fuente)]
         self.video = None
         self.audio_job = None
         self.audio = None
@@ -844,7 +1172,7 @@ class Segment:
                 self.extra_log.append(f"Audio del sistema no disponible: {e}")
                 self.audio = None
         if c["mic"] and c.get("mic_device"):
-            aargs += ["-f", "dshow", "-audio_buffer_size", "50", "-i", f"audio={c['mic_device']}"]
+            aargs += mic_input_args(c["mic_device"])
             self.mic_input = n
             n += 1
         stereo = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -876,6 +1204,14 @@ class Segment:
                 self.extra_log.append(f"Webcam no disponible: {e}")
                 self.cam_job.proc.kill()
                 self.cam_job = None
+        for i, wsrc in enumerate(self.webs):  # cada fuente web se graba aparte, con transparencia
+            path = base.with_name(base.name + f" (web {i + 1}).mkv")
+            job = FFmpegJob([FFMPEG_NV if Path(FFMPEG_NV).exists() else FFMPEG] + common + [
+                "-filter_complex",
+                f"gfxcapture=hwnd={wsrc['hwnd']}:capture_cursor=0:max_framerate={fps},hwdownload,format=bgra",
+                "-c:v", "utvideo", "-pix_fmt", "gbrap", "-fps_mode", "vfr",
+                "-cluster_time_limit", "1000", str(path)])
+            self.web_jobs.append((job, path, wsrc))
         if n:
             self.audio_job = FFmpegJob(aargs)
             if self.audio:
@@ -905,6 +1241,8 @@ class Segment:
         if self.cam_job:
             self.cam["feed"].detach()
             self.cam_job.quit()
+        for job, _p, _w in self.web_jobs:
+            job.quit()
         self.video.quit(nudge=self._nudge)
         if self.audio_job:
             self.audio_job.quit()
@@ -929,6 +1267,12 @@ class Segment:
                 self.cam_job.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.cam_job.proc.kill()
+        for job, _p, _w in self.web_jobs:
+            job.quit()
+            try:
+                job.proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                job.proc.kill()
         log = list(self.extra_log) + self.video.log + (self.audio_job.log if self.audio_job else [])
 
         final = None
@@ -952,16 +1296,20 @@ class Segment:
                 self.mkv.unlink(missing_ok=True)
                 self.mka.unlink(missing_ok=True)
                 final = self.final_mp4
-                if self.cam_job and self.mkc.exists() and self.mkc.stat().st_size > 0:
-                    origin = self.video.t0
-                    if has_audio and self.audio_job.t0 is not None and origin is not None:
-                        origin = min(origin, self.audio_job.t0)  # inicio de la línea de tiempo del tramo
-                    off = (self.cam_job.t0 - origin) if (origin and self.cam_job.t0) else 0.0
-                    err = self._overlay_cam(off)
+                origin = self.video.t0
+                if has_audio and self.audio_job.t0 is not None and origin is not None:
+                    origin = min(origin, self.audio_job.t0)  # inicio de la línea de tiempo del tramo
+                ok = lambda p: p is not None and p.exists() and p.stat().st_size > 0
+                cam = self.cam_job if (self.cam_job and ok(self.mkc)) else None
+                webs = [(j, p, w) for j, p, w in self.web_jobs if ok(p)]
+                if cam or webs:
+                    err = self._overlay_extras(origin, cam, webs)
                     if err:
-                        log.append("No se pudo añadir la webcam: " + err)
+                        log.append("No se pudo añadir la webcam / fuentes web: " + err)
                     else:
-                        self.mkc.unlink(missing_ok=True)
+                        self.mkc and self.mkc.unlink(missing_ok=True)
+                        for _j, p, _w in self.web_jobs:
+                            p.unlink(missing_ok=True)
             else:
                 log.append("No se pudo unir vídeo y audio: " + r.stderr.strip()[-200:])
                 final = self.mkv  # se quedan los archivos sueltos, que también se reproducen
@@ -980,45 +1328,64 @@ class Segment:
             u32.SetCursorPos(pt.x + 1, pt.y)
             u32.SetCursorPos(pt.x, pt.y)
 
-    def _overlay_cam(self, offset):
-        """Coloca la webcam grabada aparte sobre el vídeo del tramo, en la posición elegida."""
-        c, cam = self.cfg, self.cam
+    def _overlay_extras(self, origin, cam_job, webs):
+        """Coloca sobre el vídeo del tramo las fuentes web y la webcam grabadas aparte
+        (modos Ventana y Juego), en una sola recodificación."""
+        c = self.cfg
         probe = run_quiet([FFMPEG, "-hide_banner", "-i", str(self.final_mp4)]).stderr
         m = re.search(r"Video: .*?, (\d{2,5})x(\d{2,5})", probe)
         if not m:
             return "no se pudo leer el tamaño del vídeo"
         W, H = int(m.group(1)), int(m.group(2))
-        shape = cam["shape"]
-        w = max(2, int(cam["fw"] * W) // 2 * 2)
-        h = max(2, int(round(w / cam_aspect(shape))) // 2 * 2)
-        x = min(max(0, int(cam["fx"] * W)), W - w)
-        y = min(max(0, int(cam["fy"] * H)), H - h)
-        mask_p = self.base.with_name(self.base.name + " (mascara).png")
-        ring_p = self.base.with_name(self.base.name + " (borde).png")
-        shape_mask(shape, w, h, scale=3).save(mask_p)
-        shape_ring(shape, w, h, (0x2e, 0xe6, 0xd6, 255)).save(ring_p)
-        a = cam_aspect(shape)
-        crop = f"crop='min(iw,ih*{a:.4f})':'min(ih,iw/{a:.4f})'"
-        flip = "hflip," if cam["mirror"] else ""
         fps = int(c["fps"])
-        graph = (f"[0:v]fps={fps}[b];"
-                 f"[1:v]{flip}{crop},scale={w}:{h},format=rgba[c0];"
-                 f"[2:v]format=gray,scale={w}:{h}[m];[c0][m]alphamerge[c];"
-                 f"[b][c]overlay={x}:{y}:eof_action=pass[o1];"
-                 f"[o1][3:v]overlay={x}:{y}:shortest=1,format=nv12[o]")
-        tmp = self.final_mp4.with_name(self.final_mp4.stem + " (con webcam)" + self.final_mp4.suffix)
-        args = [ffmpeg_for(c["method"]), "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(self.final_mp4), "-itsoffset", f"{offset:.3f}", "-i", str(self.mkc),
-                "-loop", "1", "-i", str(mask_p), "-loop", "1", "-i", str(ring_p),
-                "-filter_complex", graph, "-map", "[o]", "-map", "0:a?"]
+        off = lambda job: (job.t0 - origin) if (origin and job.t0) else 0.0
+        inputs, graph, temps = ["-i", str(self.final_mp4)], [f"[0:v]fps={fps}[b0]"], []
+        cur, k = "b0", 1
+
+        for i, (job, path, w) in enumerate(webs):  # fuentes web, con su transparencia
+            ww = max(2, round(w["fw"] * W) // 2 * 2)
+            hh = max(2, round(w["fh"] * H) // 2 * 2)
+            x, y = round(w["fx"] * W), round(w["fy"] * H)
+            inputs += ["-itsoffset", f"{off(job):.3f}", "-i", str(path)]
+            graph.append(f"[{k}:v]scale={ww}:{hh},format=rgba[w{i}];"
+                         f"[{cur}][w{i}]overlay={x}:{y}:eof_action=pass[b{k}]")
+            cur, k = f"b{k}", k + 1
+
+        if cam_job:  # la webcam, encima de todo
+            cam = self.cam
+            shape = cam["shape"]
+            w = max(2, int(cam["fw"] * W) // 2 * 2)
+            h = max(2, int(round(w / cam_aspect(shape))) // 2 * 2)
+            x = min(max(0, int(cam["fx"] * W)), W - w)
+            y = min(max(0, int(cam["fy"] * H)), H - h)
+            mask_p = self.base.with_name(self.base.name + " (mascara).png")
+            ring_p = self.base.with_name(self.base.name + " (borde).png")
+            shape_mask(shape, w, h, scale=3).save(mask_p)
+            shape_ring(shape, w, h, (0x2e, 0xe6, 0xd6, 255)).save(ring_p)
+            temps += [mask_p, ring_p]
+            a = cam_aspect(shape)
+            crop = f"crop='min(iw,ih*{a:.4f})':'min(ih,iw/{a:.4f})'"
+            flip = "hflip," if cam["mirror"] else ""
+            inputs += ["-itsoffset", f"{off(cam_job):.3f}", "-i", str(self.mkc),
+                       "-loop", "1", "-i", str(mask_p), "-loop", "1", "-i", str(ring_p)]
+            graph.append(f"[{k}:v]{flip}{crop},scale={w}:{h},format=rgba[c0];"
+                         f"[{k + 1}:v]format=gray,scale={w}:{h}[m];[c0][m]alphamerge[c];"
+                         f"[{cur}][c]overlay={x}:{y}:eof_action=pass[o1];"
+                         f"[o1][{k + 2}:v]overlay={x}:{y}:shortest=1[bc]")
+            cur = "bc"
+        graph.append(f"[{cur}]format=nv12[o]")
+
+        tmp = self.final_mp4.with_name(self.final_mp4.stem + " (con extras)" + self.final_mp4.suffix)
+        args = [ffmpeg_for(c["method"]), "-hide_banner", "-loglevel", "error", "-y"] + inputs + [
+                "-filter_complex", ";".join(graph), "-map", "[o]", "-map", "0:a?"]
         args += encoder_args(c["method"], c["codec"], QUALITY[c["quality"]])
         args += ["-c:a", "copy", str(tmp)]
         r = run_quiet(args, timeout=3600)
-        mask_p.unlink(missing_ok=True)
-        ring_p.unlink(missing_ok=True)
+        for t in temps:
+            t.unlink(missing_ok=True)
         if r.returncode != 0 or not tmp.exists():
             tmp.unlink(missing_ok=True)
-            return r.stderr.strip()[-200:]
+            return r.stderr.strip()[-300:]
         os.replace(tmp, self.final_mp4)
         return None
 
@@ -1175,6 +1542,9 @@ def _grab_gdi(rect=None):
 
 def _grab_wgc(src, method):
     """Captura con Windows Graphics Capture: más lenta (~0,6 s) pero ve juegos y ventanas tapadas."""
+    if not CAPTURE["wgc"]:
+        l, t, w, h = gdi_rect(src)
+        return _grab_gdi((l, t, l + w, t + h))
     _inp, cap, _gpu = capture_source(src, 30)
     tmp = Path(tempfile.gettempdir()) / f"victus_captura_{os.getpid()}.png"
     run_quiet([ffmpeg_for(method), "-hide_banner", "-loglevel", "error", "-y", "-filter_complex",
@@ -1288,6 +1658,257 @@ AMBER = "#ffb547"     # pausa
 FONT = "Segoe UI"
 
 
+# --------------------------------------------------------------------------- avisos: sonidos, aviso flotante y bandeja
+
+SOUND_DIR = Path(tempfile.gettempdir()) / "Victus Record sonidos"
+SOUNDS = {  # (frecuencia Hz, segundos); 0 = silencio
+    "start": [(660, .07), (990, .10)],
+    "stop": [(990, .07), (660, .11)],
+    "pause": [(587, .10)],
+    "resume": [(784, .09)],
+    "shot": [(1568, .035), (0, .02), (2093, .05)],
+    "error": [(330, .12), (262, .16)],
+}
+
+
+def play_sound(name):
+    """Sonido corto generado en código (no hace falta ningún archivo de audio)."""
+    path = SOUND_DIR / f"{name}.wav"
+    try:
+        if not path.exists():
+            SOUND_DIR.mkdir(parents=True, exist_ok=True)
+            rate, frames = 44100, bytearray()
+            for freq, dur in SOUNDS[name]:
+                n = int(rate * dur)
+                for i in range(n):
+                    env = min(1.0, i / (rate * 0.005), (n - i) / (rate * 0.03))
+                    frames += struct.pack("<h", int(32767 * 0.22 * env * math.sin(2 * math.pi * freq * i / rate)))
+            with wave.open(str(path), "wb") as w:
+                w.setnchannels(1)
+                w.setsampwidth(2)
+                w.setframerate(rate)
+                w.writeframes(bytes(frames))
+        play_wav(path)
+    except Exception:
+        pass
+
+
+def work_area_of_foreground():
+    """Zona útil (sin barra de tareas) del monitor donde está la ventana activa."""
+    u32 = ctypes.windll.user32
+
+    class MONITORINFO(ctypes.Structure):
+        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
+    u32.MonitorFromWindow.restype = wt.HMONITOR
+    mon = u32.MonitorFromWindow(u32.GetForegroundWindow(), 1)  # MONITOR_DEFAULTTOPRIMARY
+    mi = MONITORINFO()
+    mi.cbSize = ctypes.sizeof(mi)
+    if mon and u32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+        r = mi.rcWork
+        return r.left, r.top, r.right, r.bottom
+    return 0, 0, u32.GetSystemMetrics(0), u32.GetSystemMetrics(1)
+
+
+class Toast:
+    """Aviso pequeño arriba a la derecha («● Grabando», «Guardado»…).
+
+    No sale en las grabaciones ni en las capturas (Windows lo excluye de la captura), no roba
+    el foco al juego y deja pasar los clics. En juegos a pantalla completa exclusiva Windows no
+    deja dibujar encima: para eso están los sonidos.
+    """
+
+    def __init__(self, root, S):
+        self.root, self.S, self.win, self.job = root, S, None, None
+
+    def show(self, title, sub="", color=ACCENT, ms=2600):
+        S = self.S
+        self.hide()
+        w = tk.Toplevel(self.root)
+        w.withdraw()
+        w.overrideredirect(True)
+        w.attributes("-topmost", True)
+        w.attributes("-alpha", 0.0)
+        w.configure(bg=color)
+        box = tk.Frame(w, bg=BG, padx=int(14 * S), pady=int(9 * S))
+        box.pack(padx=(int(4 * S), 1), pady=1)  # franja de color a la izquierda
+        tk.Label(box, text=title, bg=BG, fg=color, font=(FONT, 11, "bold"), anchor="w").pack(fill="x")
+        if sub:
+            tk.Label(box, text=sub, bg=BG, fg=MUTED, font=(FONT, 9), anchor="w").pack(fill="x")
+        w.update_idletasks()
+        l, t, r, _b = work_area_of_foreground()
+        w.geometry(f"+{r - w.winfo_reqwidth() - int(20 * S)}+{t + int(20 * S)}")
+        w.deiconify()
+        w.update_idletasks()
+        overlay_style(w)
+        self.win = w
+        self._fade(0.0, 0.95, 0.19, lambda: self._later(ms))
+
+    def _later(self, ms):
+        self.job = self.root.after(ms, lambda: self._fade(0.95, 0.0, -0.12, self.hide))
+
+    def _fade(self, a, end, step, done):
+        if not self.win:
+            return
+        a = max(0.0, min(0.95, a + step))
+        self.win.attributes("-alpha", a)
+        if (step > 0 and a >= end) or (step < 0 and a <= end):
+            done()
+        else:
+            self.job = self.root.after(16, self._fade, a, end, step, done)
+
+    def hide(self):
+        if self.job:
+            self.root.after_cancel(self.job)
+            self.job = None
+        if self.win:
+            self.win.destroy()
+            self.win = None
+
+
+def make_tray_ico(path, dot):
+    """Icono de la bandeja: anillo turquesa con punto turquesa (en reposo) o rojo (grabando)."""
+    from PIL import ImageDraw
+    big = Image.new("RGBA", (256, 256), (0, 0, 0, 0))
+    d = ImageDraw.Draw(big)
+    d.ellipse((8, 8, 248, 248), fill=BG)
+    d.ellipse((30, 30, 226, 226), outline=ACCENT, width=26)
+    d.ellipse((78, 78, 178, 178), fill=dot)
+    big.save(path, sizes=[(16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (64, 64)])
+
+
+class TrayIcon(threading.Thread):
+    """Icono junto al reloj de Windows con su menú. Funciona en su propio hilo con una ventana
+    oculta que recibe los clics; las órdenes se pasan a la interfaz con on_command(nombre)."""
+
+    WM_TRAY, WM_SHOW = 0x8001, 0x8002  # WM_APP + 1 / + 2
+    CLASS = "VictusRecordTray"
+
+    def __init__(self, on_command, get_state):
+        super().__init__(daemon=True)
+        self.on_command, self.get_state = on_command, get_state
+        self.hwnd = None
+        self.icons = {}
+        self.tip = APP_NAME
+        self.recording = False
+        self.ready = threading.Event()
+
+    def _nid(self, flags):
+        class NOTIFYICONDATAW(ctypes.Structure):
+            _fields_ = [("cbSize", wt.DWORD), ("hWnd", wt.HWND), ("uID", wt.UINT), ("uFlags", wt.UINT),
+                        ("uCallbackMessage", wt.UINT), ("hIcon", wt.HICON), ("szTip", wt.WCHAR * 128),
+                        ("dwState", wt.DWORD), ("dwStateMask", wt.DWORD), ("szInfo", wt.WCHAR * 256),
+                        ("uVersion", wt.UINT), ("szInfoTitle", wt.WCHAR * 64), ("dwInfoFlags", wt.DWORD),
+                        ("guidItem", ctypes.c_byte * 16), ("hBalloonIcon", wt.HICON)]
+        n = NOTIFYICONDATAW()
+        n.cbSize = ctypes.sizeof(n)
+        n.hWnd, n.uID, n.uFlags, n.uCallbackMessage = self.hwnd, 1, flags, self.WM_TRAY
+        n.hIcon = self.icons["rec" if self.recording else "idle"]
+        n.szTip = self.tip[:127]
+        return n
+
+    def run(self):
+        u32, k32, sh = ctypes.windll.user32, ctypes.windll.kernel32, ctypes.windll.shell32
+        LRESULT = ctypes.c_ssize_t
+        WNDPROC = ctypes.WINFUNCTYPE(LRESULT, wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM)
+        u32.DefWindowProcW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+        u32.DefWindowProcW.restype = LRESULT
+        u32.CreateWindowExW.restype = wt.HWND
+        u32.CreateWindowExW.argtypes = [wt.DWORD, wt.LPCWSTR, wt.LPCWSTR, wt.DWORD, ctypes.c_int, ctypes.c_int,
+                                        ctypes.c_int, ctypes.c_int, wt.HWND, wt.HMENU, wt.HINSTANCE, wt.LPVOID]
+        u32.RegisterClassW.argtypes = [ctypes.c_void_p]
+        u32.LoadImageW.argtypes = [wt.HINSTANCE, wt.LPCWSTR, wt.UINT, ctypes.c_int, ctypes.c_int, wt.UINT]
+        u32.AppendMenuW.argtypes = [wt.HMENU, wt.UINT, ctypes.c_size_t, wt.LPCWSTR]
+        u32.TrackPopupMenu.argtypes = [wt.HMENU, wt.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wt.HWND, ctypes.c_void_p]
+        u32.SetMenuDefaultItem.argtypes = [wt.HMENU, wt.UINT, wt.UINT]
+        u32.DestroyMenu.argtypes = [wt.HMENU]
+        sh.Shell_NotifyIconW.argtypes = [wt.DWORD, ctypes.c_void_p]
+        u32.LoadImageW.restype = wt.HANDLE
+        k32.GetModuleHandleW.restype = wt.HMODULE
+        u32.CreatePopupMenu.restype = wt.HMENU
+        taskbar_created = u32.RegisterWindowMessageW("TaskbarCreated")
+
+        def proc(hwnd, msg, wp, lp):
+            if msg == self.WM_TRAY:
+                if lp == 0x202:  # WM_LBUTTONUP
+                    self.on_command("show")
+                elif lp == 0x205:  # WM_RBUTTONUP
+                    self._menu()
+                return 0
+            if msg == self.WM_SHOW:
+                self.on_command("show")
+                return 0
+            if msg == taskbar_created:  # el explorador se reinició: volver a poner el icono
+                sh.Shell_NotifyIconW(0, ctypes.byref(self._nid(0x7)))
+                return 0
+            return u32.DefWindowProcW(hwnd, msg, wp, lp)
+
+        self._proc = WNDPROC(proc)  # se guarda: si Python lo libera, Windows llamaría a basura
+
+        class WNDCLASSW(ctypes.Structure):
+            _fields_ = [("style", wt.UINT), ("lpfnWndProc", WNDPROC), ("cbClsExtra", ctypes.c_int),
+                        ("cbWndExtra", ctypes.c_int), ("hInstance", wt.HINSTANCE), ("hIcon", wt.HICON),
+                        ("hCursor", wt.HANDLE), ("hbrBackground", wt.HBRUSH), ("lpszMenuName", wt.LPCWSTR),
+                        ("lpszClassName", wt.LPCWSTR)]
+        wc = WNDCLASSW()
+        wc.lpfnWndProc, wc.hInstance, wc.lpszClassName = self._proc, k32.GetModuleHandleW(None), self.CLASS
+        u32.RegisterClassW(ctypes.byref(wc))
+        self.hwnd = u32.CreateWindowExW(0, self.CLASS, APP_NAME, 0, 0, 0, 0, 0, None, None, wc.hInstance, None)
+        size = u32.GetSystemMetrics(49)  # SM_CXSMICON (tiene en cuenta el escalado)
+        for name, dot in (("idle", ACCENT), ("rec", RED)):
+            ico = SOUND_DIR.parent / f"Victus Record bandeja {name}.ico"
+            try:
+                if not ico.exists():
+                    make_tray_ico(ico, dot)
+                self.icons[name] = u32.LoadImageW(None, str(ico), 1, size, size, 0x10)  # LR_LOADFROMFILE
+            except Exception:
+                self.icons[name] = None
+        sh.Shell_NotifyIconW(0, ctypes.byref(self._nid(0x7)))  # NIM_ADD: mensaje, icono, texto
+        self.ready.set()
+        msg = wt.MSG()
+        while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+            u32.TranslateMessage(ctypes.byref(msg))
+            u32.DispatchMessageW(ctypes.byref(msg))
+        sh.Shell_NotifyIconW(2, ctypes.byref(self._nid(0)))  # NIM_DELETE
+
+    def _menu(self):
+        u32 = ctypes.windll.user32
+        st = self.get_state()
+        m = u32.CreatePopupMenu()
+        items = [(1, "Parar grabación\tF9" if st["recording"] else "Empezar a grabar\tF9", True),
+                 (2, ("Seguir grabando" if st["paused"] else "Pausar") + "\tF8", st["recording"]),
+                 (3, "Capturar pantalla\tF10", True), (0, None, True),
+                 (7, "Mis grabaciones", True), (4, "Abrir carpeta de vídeos", True),
+                 (5, "Mostrar Victus Record", True), (0, None, True),
+                 (6, "Salir", True)]
+        for cid, text, on in items:
+            if text is None:
+                u32.AppendMenuW(m, 0x800, 0, None)  # separador
+            else:
+                u32.AppendMenuW(m, 0 if on else 0x1, cid, text)  # MF_STRING / MF_GRAYED
+        u32.SetMenuDefaultItem(m, 5, False)
+        pt = wt.POINT()
+        u32.GetCursorPos(ctypes.byref(pt))
+        u32.SetForegroundWindow(self.hwnd)  # si no, el menú no se cierra al hacer clic fuera
+        cmd = u32.TrackPopupMenu(m, 0x100 | 0x2, pt.x, pt.y, 0, self.hwnd, None)  # RETURNCMD|RIGHTBUTTON
+        u32.PostMessageW(self.hwnd, 0, 0, 0)
+        u32.DestroyMenu(m)
+        names = {1: "record", 2: "pause", 3: "shot", 4: "folder", 5: "show", 6: "quit", 7: "library"}
+        if cmd in names:
+            self.on_command(names[cmd])
+
+    def update(self, recording, tip):
+        if not self.hwnd or (recording == self.recording and tip == self.tip):
+            return
+        self.recording, self.tip = recording, tip
+        ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(self._nid(0x6)))  # NIM_MODIFY
+
+    def close(self):
+        if self.hwnd:
+            ctypes.windll.user32.PostMessageW(self.hwnd, 0x12, 0, 0)  # WM_QUIT -> sale del bucle
+
+
+
+
 def shorten(path, n=34):
     return path if len(path) <= n else "…" + path[-(n - 1):]
 
@@ -1323,6 +1944,44 @@ class Segmented(tk.Frame):
         for lbl in self.items.values():
             lbl.config(cursor="hand2" if on else "arrow")
         self.refresh()
+
+
+class Tabs(tk.Frame):
+    """Pestañas: barra arriba y páginas apiladas (el alto es el de la más alta, la ventana no salta)."""
+
+    def __init__(self, parent, names, S):
+        super().__init__(parent, bg=BG)
+        self.S, self.pages, self.heads, self.current = S, {}, {}, None
+        bar = tk.Frame(self, bg=BG)
+        bar.pack(fill="x", pady=(0, int(10 * S)))
+        tk.Frame(bar, bg=BORDER, height=1).pack(side="bottom", fill="x")
+        stack = tk.Frame(self, bg=BG)
+        stack.pack(fill="both", expand=True)
+        stack.columnconfigure(0, weight=1, minsize=int(470 * S))
+        stack.rowconfigure(0, weight=1)
+        for n in names:
+            h = tk.Frame(bar, bg=BG, cursor="hand2")
+            h.pack(side="left", padx=(0, int(4 * S)))
+            lbl = tk.Label(h, text=n, bg=BG, fg=MUTED, font=(FONT, 10, "bold"),
+                           padx=int(12 * S), pady=int(6 * S))
+            lbl.pack()
+            line = tk.Frame(h, bg=BG, height=max(2, int(3 * S)))
+            line.pack(fill="x")
+            for w in (h, lbl):
+                w.bind("<Button-1>", lambda _e, n=n: self.select(n))
+            lbl.bind("<Enter>", lambda _e, n=n: n != self.current and self.heads[n][0].config(fg=TEXT))
+            lbl.bind("<Leave>", lambda _e, n=n: n != self.current and self.heads[n][0].config(fg=MUTED))
+            self.heads[n] = (lbl, line)
+            page = tk.Frame(stack, bg=BG)
+            page.grid(row=0, column=0, sticky="nsew")
+            self.pages[n] = page
+
+    def select(self, name):
+        self.current = name
+        for n, (lbl, line) in self.heads.items():
+            lbl.config(fg=ACCENT if n == name else MUTED)
+            line.config(bg=ACCENT if n == name else BG)
+        self.pages[name].tkraise()
 
 
 class Toggle(tk.Canvas):
@@ -1451,7 +2110,7 @@ class Slider(tk.Canvas):
         self.pad = self.h / 2
         for ev in ("<Button-1>", "<B1-Motion>"):
             self.bind(ev, self._mouse)
-        self.bind("<MouseWheel>", lambda e: self._set(self.var.get() + (self.step if e.delta > 0 else -self.step)))
+        bind_wheel(self, lambda n: self._set(self.var.get() + self.step * n))
         self.bind("<Configure>", lambda e: (setattr(self, "w", e.width), self.draw()))
         variable.trace_add("write", lambda *_: self.draw())
         self.draw()
@@ -1530,6 +2189,409 @@ def dark_title_bar(root):
         pass
 
 
+class WebDialog(tk.Toplevel):
+    """Añadir o editar una fuente web."""
+
+    def __init__(self, app, s):
+        super().__init__(app.root)
+        self.app, self.s = app, s
+        S = app.S
+        self.title("Fuente web")
+        self.configure(bg=BG)
+        self.resizable(False, False)
+        self.transient(app.root)
+        self.iconphoto(False, app.icon)
+        self.after(10, lambda: dark_title_bar(self))
+        body = tk.Frame(self, bg=CARD, padx=int(18 * S), pady=int(16 * S),
+                        highlightthickness=1, highlightbackground=BORDER)
+        body.pack(fill="both", expand=True, padx=int(12 * S), pady=int(12 * S))
+        body.columnconfigure(1, weight=1)
+        tk.Label(body, text="AÑADIR FUENTE WEB" if s is None else "EDITAR FUENTE WEB", bg=CARD,
+                 fg=ACCENT, font=(FONT, 8, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
+        s = s or {}
+
+        def entry(row, label, value, width=34, col=1, span=3):
+            tk.Label(body, text=label, bg=CARD, fg=TEXT, font=(FONT, 10)).grid(
+                row=row, column=col - 1, sticky="w", pady=int(6 * S), padx=(0, int(10 * S)))
+            e = tk.Entry(body, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                         font=(FONT, 10), width=width, highlightthickness=1,
+                         highlightbackground=FIELD, highlightcolor=ACCENT)
+            e.insert(0, value)
+            e.grid(row=row, column=col, columnspan=span, sticky="we", ipady=int(4 * S))
+            return e
+
+        self.url = entry(1, "URL", s.get("url", "https://"))
+        self.name = entry(2, "Nombre", s.get("name", ""))
+        tk.Label(body, text="Opcional, para reconocerla en la lista", bg=CARD, fg=MUTED,
+                 font=(FONT, 8)).grid(row=3, column=1, columnspan=3, sticky="w")
+        size = tk.Frame(body, bg=CARD)
+        size.grid(row=4, column=0, columnspan=4, sticky="w", pady=(int(8 * S), 0))
+        tk.Label(size, text="Tamaño", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left", padx=(0, int(10 * S)))
+        self.w = tk.Entry(size, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, 10),
+                          width=6, highlightthickness=1, highlightbackground=FIELD, highlightcolor=ACCENT)
+        self.w.insert(0, str(s.get("w", 400)))
+        self.w.pack(side="left", ipady=int(4 * S))
+        tk.Label(size, text="×", bg=CARD, fg=MUTED, font=(FONT, 10)).pack(side="left", padx=int(6 * S))
+        self.h = tk.Entry(size, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, 10),
+                          width=6, highlightthickness=1, highlightbackground=FIELD, highlightcolor=ACCENT)
+        self.h.insert(0, str(s.get("h", 600)))
+        self.h.pack(side="left", ipady=int(4 * S))
+        tk.Label(size, text="píxeles", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=int(8 * S))
+        presets = tk.Frame(body, bg=CARD)
+        presets.grid(row=5, column=0, columnspan=4, sticky="w", pady=(int(6 * S), 0))
+        for label, (pw, ph) in (("Chat 400×600", (400, 600)), ("Alertas 800×600", (800, 600)),
+                                ("Barra 1920×100", (1920, 100))):
+            FlatButton(presets, label, lambda pw=pw, ph=ph: self.preset(pw, ph), S).pack(
+                side="left", padx=(0, int(6 * S)))
+        tk.Label(body, text="CSS personalizado", bg=CARD, fg=TEXT, font=(FONT, 10)).grid(
+            row=6, column=0, columnspan=4, sticky="w", pady=(int(12 * S), int(2 * S)))
+        tk.Label(body, text="Como en OBS: el fondo ya es transparente. Opcional.", bg=CARD, fg=MUTED,
+                 font=(FONT, 8)).grid(row=7, column=0, columnspan=4, sticky="w")
+        self.css = tk.Text(body, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                           font=("Consolas", 9), height=4, width=46, highlightthickness=1,
+                           highlightbackground=FIELD, highlightcolor=ACCENT)
+        self.css.insert("1.0", s.get("css", ""))
+        self.css.grid(row=8, column=0, columnspan=4, sticky="we", pady=(int(4 * S), 0))
+        self.err = tk.Label(body, text="", bg=CARD, fg=RED, font=(FONT, 9), anchor="w")
+        self.err.grid(row=9, column=0, columnspan=4, sticky="we", pady=(int(6 * S), 0))
+        btns = tk.Frame(body, bg=CARD)
+        btns.grid(row=10, column=0, columnspan=4, sticky="e", pady=(int(8 * S), 0))
+        FlatButton(btns, "Cancelar", self.destroy, S).pack(side="left", padx=(0, int(8 * S)))
+        FlatButton(btns, "Guardar", self.save, S, primary=True).pack(side="left")
+        self.bind("<Return>", lambda _e: self.save() if self.focus_get() is not self.css else None)
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.update_idletasks()
+        x = app.root.winfo_rootx() + (app.root.winfo_width() - self.winfo_width()) // 2
+        y = app.root.winfo_rooty() + (app.root.winfo_height() - self.winfo_height()) // 3
+        self.geometry(f"+{max(0, x)}+{max(0, y)}")
+        self.grab_set()
+        self.url.focus_set()
+        self.url.icursor("end")
+
+    def preset(self, w, h):
+        for e, v in ((self.w, w), (self.h, h)):
+            e.delete(0, "end")
+            e.insert(0, str(v))
+
+    def save(self):
+        url = self.url.get().strip()
+        if url and not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*:", url):
+            url = "https://" + url
+        if not re.match(r"^(https?|file)://\S+$", url) or url in ("https://", "http://"):
+            self.err.config(text="Escribe una dirección web válida (https://…)")
+            return
+        try:
+            w, h = int(self.w.get()), int(self.h.get())
+        except ValueError:
+            self.err.config(text="El tamaño tiene que ser un número de píxeles")
+            return
+        if not (60 <= w <= 3840 and 40 <= h <= 2160):
+            self.err.config(text="Tamaño entre 60×40 y 3840×2160 píxeles")
+            return
+        self.app.save_web(self.s, {"url": url, "name": self.name.get().strip()[:40], "w": w, "h": h,
+                                   "css": self.css.get("1.0", "end").strip()})
+        self.destroy()
+
+
+# --------------------------------------------------------------------------- mis grabaciones
+
+THUMB_DIR = Path(tempfile.gettempdir()) / "Victus Record miniaturas"
+VIDEO_EXTS = (".mp4", ".mkv", ".mov")
+# archivos intermedios de una grabación en curso: no se listan
+_TEMP_PART = re.compile(r"\((video|audio|webcam|web \d+|parte \d+|lista)\)\.\w+$", re.I)
+MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"]
+
+
+def list_recordings(folder):
+    """Vídeos de la carpeta, del más reciente al más antiguo."""
+    try:
+        files = [p for p in Path(folder).iterdir()
+                 if p.is_file() and p.suffix.lower() in VIDEO_EXTS and not _TEMP_PART.search(p.name)]
+    except OSError:
+        return []
+    return sorted(files, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def video_info(path, width=192):
+    """(miniatura .jpg o None, duración en s o None). Se guardan en caché por archivo y fecha."""
+    st = path.stat()
+    key = re.sub(r"[^\w-]", "_", path.stem)[:60] + f"_{int(st.st_mtime)}_{st.st_size}"
+    THUMB_DIR.mkdir(parents=True, exist_ok=True)
+    jpg, meta = THUMB_DIR / f"{key}.jpg", THUMB_DIR / f"{key}.txt"
+    if meta.exists():
+        dur = float(meta.read_text() or 0) or None
+        return (jpg if jpg.exists() else None), dur
+    dur = None
+    for ss in ("1", "0"):  # un segundo dentro (evita el primer fotograma negro); si dura menos, el 0
+        r = run_quiet([FFMPEG, "-hide_banner", "-y", "-ss", ss, "-i", str(path), "-frames:v", "1",
+                       "-vf", f"scale={width}:-2", "-q:v", "4", str(jpg)], timeout=30)
+        m = re.search(r"Duration: (\d+):(\d+):([\d.]+)", r.stderr)
+        if m:
+            dur = int(m.group(1)) * 3600 + int(m.group(2)) * 60 + float(m.group(3))
+        if jpg.exists() and jpg.stat().st_size > 0:
+            break
+    meta.write_text(str(dur or 0))
+    return (jpg if jpg.exists() else None), dur
+
+
+def fmt_duration(secs):
+    if secs is None:
+        return "—"
+    secs = int(round(secs))
+    return f"{secs // 3600}:{secs // 60 % 60:02d}:{secs % 60:02d}" if secs >= 3600 else f"{secs // 60}:{secs % 60:02d}"
+
+
+def fmt_size(n):
+    return f"{n / 1e9:,.2f} GB".replace(".", ",") if n >= 1e9 else f"{n / 1e6:,.1f} MB".replace(".", ",")
+
+
+def to_recycle_bin(path):
+    """Manda el archivo a la Papelera de reciclaje (se puede recuperar)."""
+    class SHFILEOPSTRUCTW(ctypes.Structure):
+        _fields_ = [("hwnd", wt.HWND), ("wFunc", wt.UINT), ("pFrom", wt.LPCWSTR), ("pTo", wt.LPCWSTR),
+                    ("fFlags", ctypes.c_ushort), ("fAnyOperationsAborted", wt.BOOL),
+                    ("hNameMappings", ctypes.c_void_p), ("lpszProgressTitle", wt.LPCWSTR)]
+    op = SHFILEOPSTRUCTW()
+    op.wFunc = 3  # FO_DELETE
+    op.pFrom = str(path) + "\0"  # lista terminada en doble nulo
+    op.fFlags = 0x40 | 0x10 | 0x4 | 0x400  # ALLOWUNDO | NOCONFIRMATION | SILENT | NOERRORUI
+    if ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op)) or op.fAnyOperationsAborted:
+        raise OSError("no se pudo mover a la papelera")
+
+
+class RecordingsWindow(tk.Toplevel):
+    """Ventana «Mis grabaciones»: miniatura, duración, fecha y tamaño de cada vídeo."""
+
+    PAGE = 40
+
+    def __init__(self, app):
+        super().__init__(app.root)
+        self.app, S = app, app.S
+        self.S = S
+        self.title("Mis grabaciones — " + APP_NAME)
+        self.configure(bg=BG)
+        self.iconphoto(False, app.icon)
+        self.after(10, lambda: dark_title_bar(self))
+        self.minsize(int(640 * S), int(360 * S))
+        self.geometry(f"{int(780 * S)}x{int(620 * S)}")
+        self.thumbs, self.rows, self.shown = {}, {}, 0
+        self.tw, self.th = int(160 * S), int(90 * S)
+        self.blank = tk.PhotoImage(width=self.tw, height=self.th)
+
+        head = tk.Frame(self, bg=BG, padx=int(18 * S), pady=int(12 * S))
+        head.pack(fill="x")
+        tk.Label(head, text="Mis grabaciones", bg=BG, fg=TEXT, font=(FONT, 15, "bold")).pack(side="left")
+        self.summary = tk.Label(head, text="", bg=BG, fg=MUTED, font=(FONT, 9))
+        self.summary.pack(side="left", padx=(int(12 * S), 0), pady=(int(5 * S), 0))
+        FlatButton(head, "Abrir carpeta", lambda: app.open_dir(), S).pack(side="right")
+        FlatButton(head, "↻", self.refresh, S).pack(side="right", padx=(0, int(6 * S)))
+
+        wrap = tk.Frame(self, bg=BG)
+        wrap.pack(fill="both", expand=True, padx=(int(18 * S), int(6 * S)), pady=(0, int(12 * S)))
+        self.canvas = tk.Canvas(wrap, bg=BG, highlightthickness=0, bd=0)
+        bar = ttk.Scrollbar(wrap, orient="vertical", command=self.canvas.yview, style="V.Vertical.TScrollbar")
+        self.canvas.configure(yscrollcommand=bar.set)
+        bar.pack(side="right", fill="y", padx=(int(6 * S), 0))
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = tk.Frame(self.canvas, bg=BG)
+        self.win_id = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self.win_id, width=e.width))
+        bind_wheel(self, lambda n: self.canvas.yview_scroll(-3 * n, "units"))
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.refresh()
+
+    # ---- lista
+    def refresh(self):
+        for child in self.inner.winfo_children():
+            child.destroy()
+        self.rows, self.shown = {}, 0
+        self.canvas.yview_moveto(0)
+        self.files = list_recordings(self.app.out_var.get())
+        total = sum(p.stat().st_size for p in self.files if p.exists())
+        n = len(self.files)
+        self.summary.config(text=f"{n} vídeo{'s' if n != 1 else ''}  ·  {fmt_size(total)}" if n else "")
+        if not self.files:
+            box = tk.Frame(self.inner, bg=BG, pady=int(60 * self.S))
+            box.pack(fill="x")
+            tk.Label(box, text="Todavía no hay grabaciones", bg=BG, fg=TEXT, font=(FONT, 12)).pack()
+            tk.Label(box, text="Pulsa F9 para grabar; aparecerán aquí.", bg=BG, fg=MUTED,
+                     font=(FONT, 9)).pack(pady=(int(4 * self.S), 0))
+            return
+        self.more_btn = None
+        self.show_more()
+
+    def show_more(self):
+        if self.more_btn:
+            self.more_btn.destroy()
+            self.more_btn = None
+        batch = self.files[self.shown:self.shown + self.PAGE]
+        for p in batch:
+            self.add_row(p)
+        self.shown += len(batch)
+        if self.shown < len(self.files):
+            self.more_btn = FlatButton(self.inner, f"Mostrar más ({len(self.files) - self.shown})",
+                                       self.show_more, self.S)
+            self.more_btn.pack(pady=int(8 * self.S))
+        threading.Thread(target=self._load_info, args=(batch,), daemon=True).start()
+
+    def _load_info(self, paths):
+        for p in paths:
+            try:
+                info = video_info(p)
+            except Exception:
+                info = (None, None)
+            try:
+                self.after(0, self._set_info, p, info)
+            except (RuntimeError, tk.TclError):  # se cerró la ventana
+                return
+
+    def _set_info(self, path, info):
+        row = self.rows.get(path)
+        if not row or not row["frame"].winfo_exists():
+            return
+        jpg, dur = info
+        if jpg:
+            try:
+                img = ImageTk.PhotoImage(Image.open(jpg).resize((self.tw, self.th)))
+                self.thumbs[path] = img
+                row["thumb"].config(image=img, text="")
+            except Exception:
+                pass
+        row["dur"].config(text=f" {fmt_duration(dur)} ")
+        row["dur"].lift()
+
+    def add_row(self, path):
+        S = self.S
+        st = path.stat()
+        f = tk.Frame(self.inner, bg=CARD, highlightthickness=1, highlightbackground=BORDER,
+                     padx=int(10 * S), pady=int(10 * S))
+        f.pack(fill="x", pady=(0, int(8 * S)))
+        f.columnconfigure(1, weight=1)
+        holder = tk.Frame(f, bg=FIELD, width=self.tw, height=self.th, cursor="hand2")
+        holder.grid(row=0, column=0, rowspan=3, sticky="nw", padx=(0, int(14 * S)))
+        holder.grid_propagate(False)
+        thumb = tk.Label(holder, image=self.blank, text="…", compound="center", bg=FIELD, fg=MUTED,
+                         bd=0, cursor="hand2")
+        thumb.place(x=0, y=0, width=self.tw, height=self.th)
+        dur = tk.Label(holder, text="", bg=BG, fg=TEXT, font=(FONT, 8, "bold"))
+        dur.place(relx=1.0, rely=1.0, x=-int(5 * S), y=-int(5 * S), anchor="se")
+        for w in (holder, thumb, dur):
+            w.bind("<Button-1>", lambda _e, p=path: self.play(p))
+
+        title = tk.Label(f, text=path.stem, bg=CARD, fg=TEXT, font=(FONT, 11, "bold"), anchor="w")
+        title.grid(row=0, column=1, sticky="we")
+        d = datetime.fromtimestamp(st.st_mtime)
+        tk.Label(f, text=f"{d.day} {MONTHS[d.month - 1]} {d.year}  ·  {d:%H:%M}  ·  {fmt_size(st.st_size)}"
+                 f"  ·  {path.suffix[1:].upper()}", bg=CARD, fg=MUTED, font=(FONT, 9),
+                 anchor="w").grid(row=1, column=1, sticky="we", pady=(int(2 * S), 0))
+        btns = tk.Frame(f, bg=CARD)
+        btns.grid(row=2, column=1, sticky="sw", pady=(int(8 * S), 0))
+        FlatButton(btns, "▶  Ver", lambda: self.play(path), S, primary=True).pack(side="left")
+        FlatButton(btns, "Mostrar en carpeta", lambda: self.reveal(path), S).pack(side="left", padx=(int(6 * S), 0))
+        FlatButton(btns, "Renombrar", lambda: self.rename(path), S).pack(side="left", padx=(int(6 * S), 0))
+        trash = FlatButton(btns, "Papelera", lambda: self.delete(path), S)
+        trash.pack(side="left", padx=(int(6 * S), 0))
+        msg = tk.Label(f, text="", bg=CARD, fg=RED, font=(FONT, 8), anchor="w")
+        msg.grid(row=3, column=0, columnspan=2, sticky="we")
+        self.rows[path] = {"frame": f, "thumb": thumb, "dur": dur, "title": title, "trash": trash,
+                           "msg": msg, "armed": None}
+
+    # ---- acciones
+    def play(self, path):
+        try:
+            open_path(path)
+        except OSError as e:
+            self.rows[path]["msg"].config(text=f"No se pudo abrir: {e}")
+
+    def reveal(self, path):
+        reveal_path(path)
+
+    def busy(self, path):
+        """La grabación en curso todavía no está en la lista; por si acaso, no tocar un archivo abierto."""
+        try:
+            os.rename(path, path)
+            return False
+        except OSError:
+            self.rows[path]["msg"].config(text="El archivo está abierto en otro programa: ciérralo antes")
+            return True
+
+    def delete(self, path):
+        row = self.rows[path]
+        if not row["armed"]:  # primer clic: pide confirmación en el propio botón
+            row["trash"].base = row["trash"].hi = RED
+            row["trash"].config(text="¿Seguro? Clic otra vez", bg=RED, fg="white")
+            row["armed"] = self.after(3000, self._disarm, path)
+            return
+        self.after_cancel(row["armed"])
+        row["armed"] = None
+        if self.busy(path):
+            self._disarm(path)
+            return
+        try:
+            to_recycle_bin(path)
+        except OSError as e:
+            row["msg"].config(text=f"No se pudo borrar: {e}")
+            self._disarm(path)
+            return
+        row["frame"].destroy()
+        self.rows.pop(path, None)
+        self.files.remove(path)
+        n = len(self.files)
+        total = sum(p.stat().st_size for p in self.files if p.exists())
+        self.summary.config(text=f"{n} vídeo{'s' if n != 1 else ''}  ·  {fmt_size(total)}  ·  "
+                                 "el borrado está en la Papelera")
+        if not self.files:
+            self.refresh()
+
+    def _disarm(self, path):
+        row = self.rows.get(path)
+        if not row or not row["frame"].winfo_exists():
+            return
+        row["armed"] = None
+        b = row["trash"]
+        b.base, b.hi = FIELD, FIELD_HI
+        b.config(text="Papelera", bg=FIELD, fg=TEXT)
+
+    def rename(self, path):
+        row = self.rows[path]
+        title = row["title"]
+        e = tk.Entry(row["frame"], bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat",
+                     font=(FONT, 11, "bold"), highlightthickness=1, highlightbackground=ACCENT,
+                     highlightcolor=ACCENT)
+        e.insert(0, path.stem)
+        e.grid(row=0, column=1, sticky="we")
+        e.select_range(0, "end")
+        e.focus_set()
+        title.grid_remove()
+
+        def done(save):
+            new = e.get().strip()
+            e.destroy()
+            title.grid()
+            if not save or not new or new == path.stem:
+                return
+            if re.search(r'[<>:"/\\|?*]', new) or new.endswith("."):
+                row["msg"].config(text='El nombre no puede llevar  < > : " / \\ | ? *')
+                return
+            target = path.with_name(new + path.suffix)
+            if target.exists():
+                row["msg"].config(text="Ya hay un vídeo con ese nombre")
+                return
+            if self.busy(path):
+                return
+            try:
+                path.rename(target)
+            except OSError as err:
+                row["msg"].config(text=f"No se pudo renombrar: {err}")
+                return
+            self.refresh()
+
+        e.bind("<Return>", lambda _e: done(True))
+        e.bind("<Escape>", lambda _e: (done(False), "break")[1])
+        e.bind("<FocusOut>", lambda _e: e.winfo_exists() and done(True))
+
+
 class App:
     def __init__(self):
         try:  # nitidez en pantallas con escalado (125 %, 150 %…)
@@ -1546,6 +2608,9 @@ class App:
 
         self.root = tk.Tk()
         self.S = self.root.winfo_fpixels("1i") / 96
+        if self.S < 1:  # pantallas que declaran menos de 96 ppp (pasa en algunos Linux)
+            self.S = 1
+            self.root.tk.call("tk", "scaling", 96 / 72)
         self.root.title(APP_NAME)
         self.root.configure(bg=BG)
         self.root.resizable(False, False)
@@ -1561,11 +2626,20 @@ class App:
             GlobalHotkey.VK_F8: lambda: self.root.after(0, self.toggle_pause),
         })
         self.hotkey.start()
-        self.hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
+        self.hwnd = toplevel_hwnd(self.root)
         self.last_fg = None  # última ventana activa que no es Victus (para el modo Juego)
         self.track_foreground()
+        self.toast = Toast(self.root, self.S)
+        self.tray = None
+        if Image is not None:
+            try:
+                self.tray = TrayIcon(lambda c: self.root.after(0, self.tray_command, c), self.tray_state)
+                self.tray.start()
+            except Exception:
+                self.tray = None
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-        if not self.cfg.get("method"):
+        CAPTURE.update(self.cfg.get("capture") or {})
+        if not (self.cfg.get("method") and self.cfg.get("methods_ok") and self.cfg.get("capture")):
             self.detect()
         else:
             self.update_method_label()
@@ -1574,11 +2648,13 @@ class App:
     def load_cfg(self):
         cfg = {"out_dir": str(DEFAULT_OUT), "fps": 60, "quality": "Media", "codec": "H.264",
                "monitor": 0, "sys_audio": True, "mic": False, "mic_device": "",
-               "mic_name": "", "cfr": False, "method": None, "clip_copy": True,
+               "mic_name": "", "cfr": False, "method": None, "methods_ok": None, "encoder": "auto",
+               "capture": None, "clip_copy": True,
                "mode": "Pantalla", "region": None, "window_title": "", "window_exe": "",
                "game_title": "", "game_exe": "", "mic_volume": 1.0,
                "cam_device": "", "cam_shape": "Círculo", "cam_size": 260, "cam_mirror": True,
-               "cam_pos": None}
+               "cam_pos": None, "web_sources": [], "web_calib": None, "sounds": True,
+               "tray_hint_shown": False}
         try:
             cfg.update(json.loads(CONFIG_FILE.read_text("utf-8")))
         except Exception:
@@ -1601,6 +2677,9 @@ class App:
                selectbackground=[("readonly", FIELD)], selectforeground=[("readonly", TEXT)],
                background=[("active", FIELD_HI), ("readonly", FIELD)],
                bordercolor=[("focus", ACCENT)], arrowcolor=[("disabled", MUTED)])
+        st.configure("V.Vertical.TScrollbar", troughcolor=BG, background=FIELD, bordercolor=BG,
+                     arrowcolor=MUTED, lightcolor=FIELD, darkcolor=FIELD, gripcount=0)
+        st.map("V.Vertical.TScrollbar", background=[("active", FIELD_HI)])
         r = self.root
         r.option_add("*TCombobox*Listbox.background", FIELD)
         r.option_add("*TCombobox*Listbox.foreground", TEXT)
@@ -1657,15 +2736,14 @@ class App:
                      font=(FONT, 9, "bold")).pack(side="left")
             tk.Label(chip, text=what, bg=FIELD, fg=MUTED, font=(FONT, 8)).pack(side="left")
 
-        # dos columnas: grabar + guardado | ajustes
+        # izquierda: grabar y capturas, siempre a la vista | derecha: ajustes en pestañas
         body = tk.Frame(page, bg=BG)
         body.pack(fill="x")
         left = tk.Frame(body, bg=BG)
         left.pack(side="left", fill="y", anchor="n")
-        right = tk.Frame(body, bg=BG)
-        right.pack(side="left", fill="y", anchor="n", padx=(int(10 * S), 0))
-        col3 = tk.Frame(body, bg=BG)
-        col3.pack(side="left", fill="y", anchor="n", padx=(int(10 * S), 0))
+        self.tabs = Tabs(body, ["Grabar", "Vídeo", "Webcam", "Fuentes web", "Guardado"], S)
+        self.tabs.pack(side="left", fill="both", expand=True, anchor="n", padx=(int(14 * S), 0))
+        tab = self.tabs.pages
 
         # zona principal
         hero = self.card(left, None)
@@ -1694,7 +2772,7 @@ class App:
                               compound="center", bg=FIELD, fg=MUTED, font=(FONT, 8), bd=0,
                               highlightthickness=2, highlightbackground=FIELD, cursor="hand2")
         self.thumb.grid(row=1, column=0, rowspan=3, sticky="w", padx=(0, int(12 * S)))
-        self.thumb.bind("<Button-1>", lambda _e: self.last_shot and os.startfile(self.last_shot))
+        self.thumb.bind("<Button-1>", lambda _e: self.last_shot and open_path(self.last_shot))
         self.shot_btn = FlatButton(cap, "Capturar pantalla   F10", lambda: self.screenshot(True),
                                    S, primary=True)
         self.shot_btn.grid(row=1, column=1, sticky="we")
@@ -1714,10 +2792,10 @@ class App:
             self.shot_lbl.config(text="Falta Pillow: pip install pillow", fg=RED)
 
         # modo de grabación
-        self.build_mode_card(right)
+        self.build_mode_card(tab["Grabar"])
 
         # vídeo
-        v = self.card(right, "VÍDEO")
+        v = self.card(tab["Vídeo"], "VÍDEO")
         self.row_label(v, 2, "FPS")
         self.fps_var = tk.StringVar(value=str(self.cfg["fps"]))
         self.seg_fps = Segmented(v, self.fps_var, ["30", "60"], S)
@@ -1735,8 +2813,33 @@ class App:
         self.tg_cfr = Toggle(v, self.cfr_var, S)
         self.tg_cfr.grid(row=5, column=2, sticky="e")
 
+        # codificador: qué parte del PC comprime el vídeo
+        e = self.card(tab["Vídeo"], "CODIFICADOR")
+        self.row_label(e, 1, "Codificar con", "Solo salen los que funcionan en tu PC")
+        self.enc_var = tk.StringVar()
+        self.enc_box = ttk.Combobox(e, textvariable=self.enc_var, style="V.TCombobox", state="readonly",
+                                    font=(FONT, 9), width=30)
+        self.enc_box.grid(row=1, column=2, sticky="e")
+        self.enc_box.bind("<<ComboboxSelected>>", lambda _e: self.pick_encoder())
+        self.enc_hint = tk.Label(e, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w")
+        self.enc_hint.grid(row=2, column=0, columnspan=3, sticky="w", pady=(int(6 * S), 0))
+        links = tk.Frame(e, bg=CARD)
+        links.grid(row=3, column=0, columnspan=3, sticky="w", pady=(int(4 * S), 0))
+        redetect = tk.Label(links, text="Volver a comprobar", bg=CARD, fg=ACCENT,
+                            font=(FONT, 8, "underline"), cursor="hand2")
+        redetect.pack(side="left")
+        diag = tk.Label(links, text="Ver diagnóstico", bg=CARD, fg=ACCENT, font=(FONT, 8, "underline"),
+                        cursor="hand2")
+        diag.pack(side="left", padx=(int(14 * S), 0))
+        diag.bind("<Button-1>", lambda _e: self.open_diagnostic())
+        redetect.bind("<Button-1>", lambda _e: self.recorder is None and self.rec_btn.state != "busy"
+                      and self.detect())
+
+        # fuentes web (como en OBS)
+        self.build_web_card(tab["Fuentes web"])
+
         # audio
-        a = self.card(col3, "AUDIO")
+        a = self.card(tab["Grabar"], "AUDIO")
         self.row_label(a, 1, "Audio del sistema",
                        "Lo que suena en tus altavoces" if pyaudio else "Falta: pip install pyaudiowpatch")
         self.sys_var = tk.BooleanVar(value=self.cfg["sys_audio"] and pyaudio is not None)
@@ -1772,10 +2875,10 @@ class App:
         self.sync_mic_box()
 
         # webcam
-        self.build_cam_card(col3)
+        self.build_cam_card(tab["Webcam"])
 
         # guardado
-        g = self.card(col3, "GUARDADO")
+        g = self.card(tab["Guardado"], "GUARDADO")
         self.out_var = tk.StringVar(value=self.cfg["out_dir"])
         path_box = tk.Frame(g, bg=FIELD, padx=int(10 * S), pady=int(6 * S))
         path_box.grid(row=1, column=0, columnspan=3, sticky="we")
@@ -1786,17 +2889,28 @@ class App:
         btns = tk.Frame(g, bg=CARD)
         btns.grid(row=2, column=0, columnspan=3, sticky="e", pady=(int(8 * S), 0))
         FlatButton(btns, "Cambiar", self.pick_dir, S).pack(side="left", padx=(0, int(4 * S)))
-        FlatButton(btns, "Abrir", self.open_dir, S, primary=True).pack(side="left")
+        FlatButton(btns, "Carpeta", self.open_dir, S).pack(side="left", padx=(0, int(4 * S)))
+        FlatButton(btns, "Mis grabaciones", self.open_library, S, primary=True).pack(side="left")
+        snd = tk.Frame(g, bg=CARD)
+        snd.grid(row=3, column=0, columnspan=3, sticky="we", pady=(int(10 * S), 0))
+        self.sound_var = tk.BooleanVar(value=self.cfg.get("sounds", True))
+        Toggle(snd, self.sound_var, S).pack(side="right")
+        tk.Label(snd, text="Sonidos al grabar", bg=CARD, fg=TEXT, font=(FONT, 10)).pack(side="left")
+        self.sound_var.trace_add("write", lambda *_: (self.cfg.update(sounds=self.sound_var.get()),
+                                                      self.save_cfg()))
 
         # pie
         foot = tk.Frame(page, bg=BG)
         foot.pack(fill="x", pady=(int(2 * S), 0))
         self.method_lbl = tk.Label(foot, text="", bg=BG, fg=MUTED, font=(FONT, 8), anchor="w")
         self.method_lbl.pack(side="left")
-        redetect = tk.Label(foot, text="Re-detectar GPU", bg=BG, fg=ACCENT, font=(FONT, 8, "underline"),
-                            cursor="hand2")
-        redetect.pack(side="right")
-        redetect.bind("<Button-1>", lambda _e: self.recorder is None and self.detect())
+        lib = tk.Label(foot, text="Mis grabaciones", bg=BG, fg=ACCENT, font=(FONT, 9, "underline"),
+                       cursor="hand2")
+        lib.pack(side="right")
+        lib.bind("<Button-1>", lambda _e: self.open_library())
+        for var in (self.fps_var, self.q_var, self.codec_var):
+            var.trace_add("write", lambda *_: self.update_method_label())
+        self.tabs.select("Grabar")
 
         self.settings_widgets = [self.seg_fps, self.seg_q, self.seg_codec, self.tg_cfr, self.tg_mic]
         if pyaudio is not None:
@@ -1808,7 +2922,7 @@ class App:
     def lock_settings(self, locked):
         for w in self.settings_widgets:
             w.set_enabled(not locked)
-        for box in (self.mon_box, self.win_box, self.game_box):
+        for box in (self.mon_box, self.win_box, self.game_box, self.enc_box):
             box.state(["disabled"] if locked else ["!disabled", "readonly"])
         self.seg_mode.set_enabled(not locked)
         self.sync_mic_box()
@@ -1832,6 +2946,7 @@ class App:
         except ValueError as e:
             self._shooting = False
             self.shot_lbl.config(text=str(e), fg=RED)
+            self.notify_error("No se pudo capturar", str(e))
             return
         method, copy = self.cfg.get("method") or "x264", self.clip_var.get()
         self.cfg["clip_copy"] = copy
@@ -1840,6 +2955,7 @@ class App:
         # (con F10 no: si estás en un juego, la ventana saltaría delante)
         hide = from_button and self.root.state() == "normal" and src["kind"] not in ("window", "game")
         if hide:
+            self._shot_hid = True
             self.root.withdraw()
 
         def work():
@@ -1857,16 +2973,22 @@ class App:
 
     def _shot_done(self, path, img, copied, err):
         self._shooting = False
-        if self.root.state() == "withdrawn":
+        if getattr(self, "_shot_hid", False):  # se escondió solo para la captura
+            self._shot_hid = False
             self.root.deiconify()
         if err:
             self.shot_lbl.config(text=f"Error en la captura: {err}", fg=RED)
+            self.notify_error("Error en la captura", shorten(str(err), 44))
             return
         self.last_shot = path
         self.thumb_img = ImageTk.PhotoImage(img)
         self.thumb.config(image=self.thumb_img, text="")
         self.shot_lbl.config(text=("✓ Guardada y copiada  ·  " if copied else "✓ Guardada  ·  ")
                              + shorten(path.name, 30), fg=ACCENT)
+        self.toast.show("📷  Captura guardada", "Copiada al portapapeles" if copied else shorten(path.name, 34),
+                        ACCENT, ms=1800)
+        if self.sound_var.get() and not self.recorder:  # grabando no suena: quedaría en el vídeo
+            play_sound("shot")
         # destello del borde como confirmación
         self.thumb.config(highlightbackground=ACCENT)
         self.root.after(600, lambda: self.thumb.config(highlightbackground=FIELD))
@@ -1874,35 +2996,82 @@ class App:
     def open_dir(self, sub=None):
         d = Path(self.out_var.get()) / sub if sub else Path(self.out_var.get())
         d.mkdir(parents=True, exist_ok=True)
-        os.startfile(d)
+        open_path(d)
+
+    def encoder_options(self):
+        """[(texto, clave)] para la lista: Automático y los codificadores que funcionan."""
+        ok = self.cfg.get("methods_ok") or []
+        auto = f"Automático · {METHOD_NAMES[ok[0]]}" if ok else "Automático"
+        return [(auto, "auto")] + [(METHOD_NAMES[m], m) for m in ok]
+
+    ENC_HINTS = {"nvenc": "La opción más ligera: casi no usa el procesador.",
+                 "amf": "Usa la gráfica AMD.",
+                 "qsv": "Usa la gráfica Intel y deja libre la dedicada.",
+                 "vaapi": "Usa la gráfica Intel o AMD: casi no usa el procesador.",
+                 "x264": "Usa el procesador: gasta más y puede dar tirones en juegos."}
 
     def update_method_label(self):
         m = self.cfg.get("method")
-        txt = f"Codificador: {METHOD_NAMES.get(m, 'ninguno funciona')}"
-        if m == "x264":
-            txt += " · actualiza el driver de la GPU"
-        self.method_lbl.config(text=txt)
+        opts = self.encoder_options()
+        self.enc_box.config(values=[t for t, _k in opts])
+        self.enc_var.set(next((t for t, k in opts if k == self.cfg.get("encoder")), opts[0][0]))
+        self.enc_hint.config(text=self.ENC_HINTS.get(m, "") if CAPTURE["wgc"] else
+                             "Captura compatible: más lenta; no tapes la ventana que grabes.")
+        if not m:
+            self.method_lbl.config(text="Ningún codificador funciona")
+            return
+        self.method_lbl.config(text=f"{METHOD_NAMES[m]}  ·  {self.fps_var.get()} FPS  ·  "
+                                    f"Calidad {self.q_var.get().lower()}  ·  {self.codec_var.get()}")
+
+    def pick_encoder(self):
+        key = dict(self.encoder_options()).get(self.enc_var.get(), "auto")
+        ok = self.cfg.get("methods_ok") or []
+        self.cfg["encoder"] = key
+        self.cfg["method"] = key if key in ok else (ok[0] if ok else None)
+        self.save_cfg()
+        self.update_method_label()
+        self.enc_box.selection_clear()
 
     def detect(self):
         self.rec_btn.set_state("busy")
+        self.enc_box.state(["disabled"])
         self.set_status("Probando los codificadores de tu PC…")
-        self.method_lbl.config(text="Detectando GPU…")
+        self.method_lbl.config(text="Comprobando codificadores…")
+        monitor = self.selected_monitor()
 
         def work():
-            m = detect_best_method(self.selected_monitor())
-            self.root.after(0, lambda: self._detected(m))
+            try:
+                res = probe_system(monitor)
+            except Exception as e:
+                res = [], dict(CAPTURE), f"{APP_NAME} - diagnóstico\nError en la comprobación: {e}\n"
+            self.root.after(0, lambda: self._detected(*res))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _detected(self, m):
-        self.cfg["method"] = m
+    def _detected(self, ok, caps, report):
+        self.cfg["methods_ok"], self.cfg["capture"] = ok, caps
+        CAPTURE.update(caps)
+        try:
+            DIAG_FILE.write_text(report, "utf-8")
+        except OSError:
+            pass
+        if self.cfg.get("encoder") not in ok:  # el elegido ya no funciona: volver a automático
+            self.cfg["encoder"] = "auto"
+        self.cfg["method"] = self.cfg["encoder"] if self.cfg["encoder"] in ok else (ok[0] if ok else None)
         self.save_cfg()
+        self.enc_box.state(["!disabled", "readonly"])
         self.update_method_label()
-        if m:
-            self.rec_btn.set_state("idle")
+        self.rec_btn.set_state("idle")
+        if ok:
             self.set_status("Listo para grabar")
         else:
-            self.set_status("No se encontró ningún codificador que funcione", RED)
+            self.set_status("No se puede grabar en este PC: mira Vídeo > Ver diagnóstico", RED)
+
+    def open_diagnostic(self):
+        if DIAG_FILE.exists():
+            open_path(DIAG_FILE)
+        elif self.recorder is None and self.rec_btn.state != "busy":
+            self.detect()
 
     def selected_monitor(self):
         for i, name in self.monitors:
@@ -2055,14 +3224,13 @@ class App:
             self.region_lbl.config(text="Ninguna zona elegida", fg=MUTED)
 
     def track_foreground(self):
-        fg = ctypes.windll.user32.GetForegroundWindow()
+        fg = foreground_window()
         if fg and fg != self.hwnd and is_capturable_window(fg):
             self.last_fg = fg
         self.root.after(500, self.track_foreground)
 
     def build_source(self, from_hotkey=False):
         """Fuente de captura según el modo elegido. Lanza ValueError con un mensaje claro."""
-        u32 = ctypes.windll.user32
         mode = self.mode_var.get()
         if mode == "Pantalla":
             if self.mon_var.get() == self.ALL_SCREENS:
@@ -2076,21 +3244,28 @@ class App:
             return {"kind": "region", "idx": monitor_of_rect(r), "rect": r}, "Región"
         if mode == "Ventana":
             h = self._hwnd_for(self.win_var.get())
-            if not h or not u32.IsWindow(h):
+            if not h or not window_exists(h):
                 raise ValueError("Esa ventana ya no existe: elige otra en la lista")
-            if u32.IsIconic(h):
+            if window_minimized(h):
                 raise ValueError("La ventana está minimizada: ábrela para poder grabarla")
             return {"kind": "window", "hwnd": h}, window_title(h)
         # Juego
         if self.game_var.get() == self.GAME_AUTO:
-            fg = u32.GetForegroundWindow()
+            fg = foreground_window()
             h = fg if (from_hotkey and fg != self.hwnd and is_capturable_window(fg)) else self.last_fg
-            if not h or not u32.IsWindow(h):
+            if not h or not window_exists(h):
                 raise ValueError("Abre el juego y pulsa F9 dentro de él")
         else:
             h = self._hwnd_for(self.game_var.get())
-            if not h or not u32.IsWindow(h):
+            if not h or not window_exists(h):
                 raise ValueError("Ese juego ya no está abierto: elige otro en la lista")
+        if window_minimized(h):
+            raise ValueError("El juego está minimizado: entra en él y pulsa F9")
+        # A pantalla completa se graba el monitor: con algunos juegos (osu!, OpenGL…) la captura
+        # de la ventana sale en negro o se queda sin imágenes
+        full = fullscreen_monitor(h)
+        if full is not None:
+            return {"kind": "monitor", "idx": full, "game": True}, window_title(h)
         return {"kind": "game", "hwnd": h}, window_title(h)
 
     def read_form(self):
@@ -2118,29 +3293,48 @@ class App:
             self.rec_btn.set_state("busy")
             self.pause_btn.set_state("off")
             self.set_status("Guardando el vídeo…")
+            self.toast.show("Guardando el vídeo…", shorten(self.rec_what, 34), MUTED, ms=8000)
             self.recorder.stop()
             return
         if not self.cfg.get("method"):
+            self.set_status("No hay codificador: ve a Vídeo y pulsa «Volver a comprobar»", RED)
             return
         self.read_form()
         try:
             src, self.rec_what = self.build_source(from_hotkey)
         except ValueError as e:
             self.set_status(str(e), RED)
+            self.notify_error("No se pudo grabar", str(e))
             return
+        prepare_source(self, src, self._record)
+
+    def _record(self, src):
         cfg = dict(self.cfg, source=src)
         cam = self.cam_overlay_for(src)
         if cam:
             cfg["cam"] = cam
+        cfg["webs"] = self.webs_for(src)
         if src["kind"] == "monitor":
             cfg["monitor"] = src["idx"]
+        if self.sound_var.get():
+            # el pitido suena antes de empezar, para que no quede grabado en el audio del sistema
+            play_sound("start")
+            self.rec_btn.set_state("busy")
+            self.root.after(280, self._begin, cfg)
+        else:
+            self._begin(cfg)
+
+    def _begin(self, cfg):
         self.recorder = Recorder(cfg, lambda *a: self.root.after(0, self.finished, *a))
         try:
             self.recorder.start()
         except Exception as e:
             self.set_status(f"Error al empezar: {e}", RED)
+            self.notify_error("Error al empezar", str(e))
             self.recorder = None
+            self.rec_btn.set_state("idle")
             return
+        self.toast.show("● Grabando", f"{shorten(self.rec_what, 30)}  ·  F9 para parar", RED)
         self.t0 = time.time()
         self.paused_total, self.pause_t0 = 0.0, None
         self.rec_btn.set_state("rec")
@@ -2162,8 +3356,16 @@ class App:
             self.pause_t0 = time.time()
             self.pause_btn.set_state("paused")
             self.set_status("⏸  En pausa  ·  F8 para seguir", AMBER)
+            self.toast.show("⏸  En pausa", "F8 para seguir grabando", AMBER)
+            if self.sound_var.get():  # cuando el tramo ya cerró su audio, para no grabarlo
+                self.root.after(750, play_sound, "pause")
         else:  # reanudar
-            r.resume()
+            if self.sound_var.get():
+                play_sound("resume")
+                self.root.after(250, r.resume)
+            else:
+                r.resume()
+            self.toast.show("● Grabando de nuevo", "F8 para pausar  ·  F9 para parar", RED, ms=1800)
             self.paused_total += time.time() - self.pause_t0
             self.pause_t0 = None
             self.pause_btn.set_state("rec")
@@ -2204,6 +3406,10 @@ class App:
             self.rec_btn.tick()
         state = "PAUSA" if paused else "● REC"
         self.root.title(f"{state} {secs // 60:02d}:{secs % 60:02d} — {APP_NAME}")
+        self.last_secs = secs
+        if self.tray:
+            what = "En pausa" if paused else "Grabando"
+            self.tray.update(True, f"{APP_NAME} — {what} {secs // 60:02d}:{secs % 60:02d}")
         self.root.after(500, self.tick)
 
     def finished(self, path, code, log):
@@ -2215,13 +3421,184 @@ class App:
         self.timer.config(fg=TEXT)
         self.lock_settings(False)
         self.timer.config(text="00:00:00")
+        self.tray and self.tray.update(False, APP_NAME)
         if path:
+            mb = path.stat().st_size / 1e6
             self.set_status(f"Guardado: {shorten(path.name, 40)}", ACCENT)
-            self.stats.config(text=f"{path.stat().st_size / 1e6:,.1f} MB")
+            self.stats.config(text=f"{mb:,.1f} MB")
+            secs = getattr(self, "last_secs", 0)
+            self.toast.show("✓ Vídeo guardado", f"{secs // 60}:{secs % 60:02d} min  ·  {mb:,.1f} MB", ACCENT)
+            lib = getattr(self, "library", None)
+            if lib and lib.winfo_exists():
+                lib.refresh()
+            if self.sound_var.get():
+                play_sound("stop")
         else:
             errs = [l for l in log if not l.startswith("frame=")]
             self.set_status("Falló la grabación: " + shorten(errs[-1] if errs else f"código {code}", 50), RED)
+            self.notify_error("Falló la grabación", shorten(errs[-1] if errs else f"código {code}", 44))
             self.stats.config(text="")
+
+    # ---- fuentes web (como las "fuentes de navegador" de OBS)
+    def build_web_card(self, parent):
+        S = self.S
+        w = self.card(parent, "FUENTES WEB")
+        tk.Label(w, text="Como en OBS: chat, alertas o widgets. Arrástralas para colocarlas.",
+                 bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                 width=10).grid(row=1, column=0, columnspan=3, sticky="we")
+        self.web_list = tk.Frame(w, bg=CARD)
+        self.web_list.grid(row=2, column=0, columnspan=3, sticky="we", pady=(int(4 * S), 0))
+        self.web_list.columnconfigure(1, weight=1)
+        FlatButton(w, "+ Añadir URL", lambda: self.edit_web(None), S, primary=True).grid(
+            row=3, column=0, columnspan=3, sticky="w", pady=(int(8 * S), 0))
+        self.web_msg = tk.Label(w, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w", width=10)
+        self.web_msg.grid(row=4, column=0, columnspan=3, sticky="we", pady=(int(4 * S), 0))
+        self.web_procs = {}
+        if not WEBVIEW_OK:
+            self.web_msg.config(text="Falta el componente web (pip install pywebview)" if WINDOWS
+                                else "Todavía no disponible en Linux", fg=RED)
+        self.render_webs()
+        for s in self.cfg["web_sources"]:
+            if s.get("on") and WEBVIEW_OK:
+                self.start_web(s)
+        self.root.after(1000, self.poll_webs)
+
+    def render_webs(self):
+        S = self.S
+        for child in self.web_list.winfo_children():
+            child.destroy()
+        srcs = self.cfg["web_sources"]
+        if not srcs:
+            tk.Label(self.web_list, text="Ninguna todavía", bg=CARD, fg=MUTED,
+                     font=(FONT, 9)).grid(row=0, column=0, columnspan=4, sticky="w", pady=int(3 * S))
+        for i, s in enumerate(srcs):
+            var = tk.BooleanVar(value=bool(s.get("on")))
+            Toggle(self.web_list, var, S).grid(row=i, column=0, sticky="w", pady=int(3 * S))
+            var.trace_add("write", lambda *_a, s=s, v=var: self.set_web_on(s, v.get()))
+            name = s.get("name") or re.sub(r"^[a-z]+://(www\.)?", "", s["url"])
+            name = name if len(name) <= 24 else name[:23] + "…"
+            tk.Label(self.web_list, text=name, bg=CARD, fg=TEXT, font=(FONT, 9), anchor="w",
+                     width=10).grid(row=i, column=1, sticky="we", padx=(int(8 * S), int(4 * S)))
+            FlatButton(self.web_list, "Editar", lambda s=s: self.edit_web(s), S).grid(
+                row=i, column=2, padx=(0, int(4 * S)))
+            FlatButton(self.web_list, "✕", lambda s=s: self.delete_web(s), S).grid(row=i, column=3)
+
+    def web_busy(self):
+        if self.recorder:
+            self.web_msg.config(text="Para cambiarla, para antes la grabación.", fg=AMBER)
+            return True
+        return False
+
+    def set_web_on(self, s, on):
+        s["on"] = on
+        if on and WEBVIEW_OK:
+            self.start_web(s)
+        else:
+            self.stop_web(s)
+        self.save_cfg()
+
+    def start_web(self, s, recal=False):
+        self.stop_web(s)
+        S = self.S
+        dx, dy = self.cfg.get("web_calib") or (14 * S, 38 * S)  # lo que pywebview descuenta del marco
+        req = [round((int(s["w"]) + dx) / S), round((int(s["h"]) + dy) / S)]
+        ws = WebSource({"id": s["id"], "url": s["url"], "css": s.get("css", ""), "req": req})
+        try:
+            ws.start()
+        except Exception as e:
+            self.web_msg.config(text=f"No se pudo abrir: {e}", fg=RED)
+            return
+        ws.req, ws.recal = req, recal
+        self.web_procs[s["id"]] = ws
+        self.web_msg.config(text="Abriendo " + (s.get("name") or "la página") + "…", fg=MUTED)
+        self.root.after(300, self._place_web, s, ws, 0)
+
+    def _place_web(self, s, ws, tries):
+        if self.web_procs.get(s["id"]) is not ws:
+            return
+        if not ws.alive():
+            self.web_msg.config(text="No se pudo abrir la página (¿falta WebView2?)", fg=RED)
+            return
+        if not ws.hwnd():
+            if tries < 80:
+                self.root.after(250, self._place_web, s, ws, tries + 1)
+            return
+        r = ws.rect()
+        cw, ch = r[2] - r[0], r[3] - r[1]
+        w, h = int(s["w"]), int(s["h"])
+        if (abs(cw - w) > 2 or abs(ch - h) > 2) and not ws.recal:
+            # mide cuánto descuenta pywebview en este PC, lo recuerda y la abre otra vez
+            self.cfg["web_calib"] = [ws.req[0] * self.S - cw, ws.req[1] * self.S - ch]
+            self.save_cfg()
+            self.start_web(s, recal=True)
+            return
+        if s.get("x") is None:  # primera vez: arriba a la derecha de la pantalla principal
+            s["x"], s["y"] = screen_size()[0] - cw - int(40 * self.S), int(80 * self.S)
+        ws.move(s["x"], s["y"])
+        self.web_msg.config(text="", fg=MUTED)
+        self.save_cfg()
+
+    def stop_web(self, s):
+        ws = self.web_procs.pop(s["id"], None)
+        if ws:
+            ws.stop()
+
+    def poll_webs(self):
+        """Guarda dónde las deja el usuario al arrastrarlas."""
+        changed = False
+        for s in self.cfg["web_sources"]:
+            ws = self.web_procs.get(s["id"])
+            if not ws:
+                continue
+            if not ws.alive():
+                self.web_procs.pop(s["id"], None)
+                continue
+            r = ws.rect()
+            if r and s.get("x") is not None and [r[0], r[1]] != [s["x"], s["y"]]:
+                s["x"], s["y"] = r[0], r[1]
+                changed = True
+        if changed:
+            self.save_cfg()
+        self.root.after(1000, self.poll_webs)
+
+    def delete_web(self, s):
+        if self.web_busy():
+            return
+        self.stop_web(s)
+        self.cfg["web_sources"].remove(s)
+        self.save_cfg()
+        self.render_webs()
+
+    def edit_web(self, s):
+        if self.web_busy():
+            return
+        WebDialog(self, s)
+
+    def save_web(self, s, data):
+        """Llamado por el diálogo al pulsar Guardar."""
+        if s is None:
+            s = {"id": os.urandom(4).hex(), "on": True, "x": None, "y": None}
+            self.cfg["web_sources"].append(s)
+        s.update(data)
+        self.save_cfg()
+        self.render_webs()
+        if s.get("on") and WEBVIEW_OK:
+            self.start_web(s)  # se vuelve a abrir con la URL, el tamaño o el CSS nuevos
+
+    def webs_for(self, src):
+        """En Ventana/Juego las fuentes web se graban aparte: posición relativa a esa ventana."""
+        if src["kind"] not in ("window", "game") or not CAPTURE["wgc"]:
+            return []  # en Pantalla/Región ya salen en la captura
+        r = wt.RECT(*window_rect(src["hwnd"]))
+        ww, wh = max(1, r.right - r.left), max(1, r.bottom - r.top)
+        out = []
+        for ws in self.web_procs.values():
+            b = ws.rect()
+            if not b or not (b[2] > r.left and b[0] < r.right and b[3] > r.top and b[1] < r.bottom):
+                continue  # solo las que están encima de la ventana grabada
+            out.append({"hwnd": ws.hwnd(), "fx": (b[0] - r.left) / ww, "fy": (b[1] - r.top) / wh,
+                        "fw": (b[2] - b[0]) / ww, "fh": (b[3] - b[1]) / wh})
+        return out
 
     # ---- webcam
     def build_cam_card(self, parent):
@@ -2321,11 +3698,9 @@ class App:
         """En Ventana/Juego la webcam se superpone después: posición relativa a esa ventana."""
         if not (self.cam_bubble and self.cam_feed and self.cam_feed.latest):
             return None
-        if src["kind"] not in ("window", "game"):
+        if src["kind"] not in ("window", "game") or not CAPTURE["wgc"]:
             return None  # en Pantalla/Región la burbuja ya sale en la captura
-        r = wt.RECT()
-        if ctypes.windll.dwmapi.DwmGetWindowAttribute(src["hwnd"], 9, ctypes.byref(r), ctypes.sizeof(r)):
-            ctypes.windll.user32.GetWindowRect(src["hwnd"], ctypes.byref(r))
+        r = wt.RECT(*window_rect(src["hwnd"]))
         ww, wh = max(1, r.right - r.left), max(1, r.bottom - r.top)
         bl, bt, br, bb = self.cam_bubble.rect()
         shape = self.cam_shape_var.get()
@@ -2338,9 +3713,67 @@ class App:
         return {"feed": self.cam_feed, "fx": fx, "fy": fy, "fw": fw, "shape": shape,
                 "mirror": self.cam_mirror_var.get()}
 
+    def notify_error(self, title, sub):
+        self.toast.show("✕  " + title, sub, RED, ms=3500)
+        if self.sound_var.get():
+            play_sound("error")
+
+    def open_library(self):
+        w = getattr(self, "library", None)
+        if w and w.winfo_exists():
+            w.deiconify()
+            w.lift()
+            w.focus_force()
+            return
+        self.library = RecordingsWindow(self)
+        self.library.focus_force()
+
+    def tray_state(self):
+        return {"recording": self.recorder is not None, "paused": self.pause_t0 is not None}
+
+    def tray_command(self, cmd):
+        if cmd == "show":
+            self.show_window()
+        elif cmd == "record":
+            self.toggle()
+        elif cmd == "pause":
+            self.toggle_pause()
+        elif cmd == "shot":
+            self.screenshot()
+        elif cmd == "folder":
+            self.open_dir()
+        elif cmd == "library":
+            self.show_window()
+            self.open_library()
+        elif cmd == "quit":
+            self.quit_app()
+
+    def show_window(self):
+        self.root.deiconify()
+        self.root.state("normal")
+        self.root.lift()
+        self.root.focus_force()
+
     def on_close(self):
+        """La X esconde la ventana: Victus sigue en la bandeja con F8, F9 y F10 funcionando."""
+        if not self.tray:
+            self.quit_app()
+            return
+        self.root.withdraw()
+        if not self.cfg.get("tray_hint_shown"):
+            self.cfg["tray_hint_shown"] = True
+            self.save_cfg()
+            self.toast.show("Victus Record sigue abierto", "Junto al reloj  ·  F9 graba  ·  clic derecho para salir",
+                            ACCENT, ms=5000)
+
+    def quit_app(self):
+        if self.tray:
+            self.tray.close()
+        self.toast.hide()
         if self.cam_feed:
             self.cam_feed.stop()
+        for ws in list(self.web_procs.values()):
+            ws.stop()
         if self.recorder:
             self.recorder.stop()
             self.root.after(1500, self.root.destroy)
@@ -2358,6 +3791,11 @@ def already_running():
     already_running.mutex = k32.CreateMutexW(None, False, "VictusRecord.SingleInstance")
     if k32.GetLastError() != 183:  # ERROR_ALREADY_EXISTS
         return False
+    tray = u32.FindWindowW(TrayIcon.CLASS, None)
+    if tray:  # la otra copia muestra su ventana (aunque esté escondida en la bandeja)
+        u32.AllowSetForegroundWindow(-1)  # ASFW_ANY: que pueda ponerse delante
+        u32.PostMessageW(tray, TrayIcon.WM_SHOW, 0, 0)
+        return True
     hwnd = u32.FindWindowW(None, "Victus Record")
     if hwnd:
         u32.ShowWindow(hwnd, 9)  # SW_RESTORE
@@ -2365,6 +3803,13 @@ def already_running():
     return True
 
 
+if not WINDOWS:
+    import victus_linux
+    victus_linux.install(globals())
+
+
 if __name__ == "__main__":
-    if not already_running():
+    if len(sys.argv) > 2 and sys.argv[1] == "--web-source":
+        run_web_source(sys.argv[2])
+    elif not already_running():
         App().run()

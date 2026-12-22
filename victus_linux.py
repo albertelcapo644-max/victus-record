@@ -1,0 +1,887 @@
+"""
+Victus Record en Linux: lo que en Windows hacen las funciones propias del sistema.
+
+victus_record.py llama a install() al cargarse y aquí se sustituyen sus funciones de captura,
+audio, ventanas y atajos:
+  * X11:     ffmpeg x11grab (pantalla, región o una ventana) y atajos globales con Xlib.
+  * Wayland: el permiso de compartir pantalla del sistema (xdg-desktop-portal) entrega la imagen
+             por PipeWire; GStreamer la pasa a ffmpeg.
+  * Audio:   PulseAudio, o PipeWire con su compatibilidad con PulseAudio.
+  * Vídeo:   NVENC (NVIDIA), VAAPI (Intel y AMD) o el procesador.
+"""
+
+import atexit
+import ctypes
+import ctypes.util
+import functools
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from datetime import datetime
+from pathlib import Path
+
+try:
+    from Xlib import X, XK, Xatom, display as xdisplay, error as xerror
+except ImportError:  # sin python-xlib no hay atajos globales ni lista de ventanas
+    X = XK = Xatom = xdisplay = xerror = None
+
+WAYLAND = os.environ.get("XDG_SESSION_TYPE") == "wayland" or bool(os.environ.get("WAYLAND_DISPLAY"))
+CACHE = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "victus-record"
+G = {}  # variables globales de victus_record.py
+
+
+def _out(args, timeout=5):
+    """Salida de una orden del sistema, siempre en inglés para poder leerla. Vacía si falla."""
+    try:
+        return subprocess.run(args, capture_output=True, text=True, errors="replace", timeout=timeout,
+                              env=dict(os.environ, LC_ALL="C.UTF-8", LANGUAGE="en")).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+
+
+def _spawn(args, **kw):
+    """Lanza un programa sin esperarlo (y sin dejar procesos zombis)."""
+    p = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    threading.Thread(target=p.wait, daemon=True).start()
+    return p
+
+
+# --------------------------------------------------------------------------- X11: ventanas
+
+_xlock = threading.RLock()
+_xd = None
+
+
+def _x(default=None):
+    """Usa la conexión X compartida; si la ventana ya no existe devuelve default."""
+    def deco(fn):
+        @functools.wraps(fn)
+        def wrap(*a):
+            global _xd
+            if xdisplay is None:
+                return default
+            with _xlock:
+                try:
+                    if _xd is None:
+                        _xd = xdisplay.Display()
+                    return fn(_xd, *a)
+                except (xerror.XError, xerror.DisplayError, AttributeError, OSError):
+                    return default
+                except xerror.ConnectionClosedError:
+                    _xd = None
+                    return default
+        return wrap
+    return deco
+
+
+def _prop(d, win, name, kind=0):
+    p = win.get_full_property(d.intern_atom(name), kind or X.AnyPropertyType)
+    return p.value if p else None
+
+
+@_x(0)
+def foreground_window(d):
+    v = _prop(d, d.screen().root, "_NET_ACTIVE_WINDOW")
+    return int(v[0]) if v is not None and len(v) else 0
+
+
+@_x(False)
+def window_exists(d, wid):
+    d.create_resource_object("window", wid).get_geometry()
+    return True
+
+
+@_x(False)
+def window_minimized(d, wid):
+    st = _prop(d, d.create_resource_object("window", wid), "_NET_WM_STATE")
+    return st is not None and d.intern_atom("_NET_WM_STATE_HIDDEN") in st
+
+
+@_x("")
+def window_title(d, wid):
+    w = d.create_resource_object("window", wid)
+    v = _prop(d, w, "_NET_WM_NAME")
+    if v is None or not len(v):
+        v = _prop(d, w, "WM_NAME")
+    return v.decode("utf-8", "replace") if isinstance(v, bytes) else (v or "")
+
+
+@_x(0)
+def _window_pid(d, wid):
+    v = _prop(d, d.create_resource_object("window", wid), "_NET_WM_PID")
+    return int(v[0]) if v is not None and len(v) else 0
+
+
+@_x(False)
+def _normal_window(d, wid):
+    """Descarta paneles, escritorios y avisos."""
+    kinds = _prop(d, d.create_resource_object("window", wid), "_NET_WM_WINDOW_TYPE")
+    if kinds is None or not len(kinds):
+        return True
+    return not {d.intern_atom("_NET_WM_WINDOW_TYPE_" + n)
+                for n in ("DOCK", "DESKTOP", "NOTIFICATION", "SPLASH", "TOOLBAR")} & set(kinds)
+
+
+@_x((0, 0, 0, 0))
+def window_rect(d, wid):
+    w = d.create_resource_object("window", wid)
+    g = w.get_geometry()
+    # posición dentro de la pantalla: la de la ventana está referida a su marco
+    p = d.screen().root.translate_coords(w, 0, 0)
+    return p.x, p.y, p.x + g.width, p.y + g.height
+
+
+@_x([])
+def _client_windows(d):
+    root = d.screen().root
+    v = _prop(d, root, "_NET_CLIENT_LIST_STACKING")
+    if v is None:
+        v = _prop(d, root, "_NET_CLIENT_LIST")
+    return [int(w) for w in reversed(v)] if v is not None else []
+
+
+def is_capturable_window(wid, minimized=False):
+    if not wid or _window_pid(wid) == os.getpid() or not _normal_window(wid):
+        return False
+    return bool(window_title(wid).strip()) and (minimized or not window_minimized(wid))
+
+
+def list_windows(exclude=()):
+    found = []
+    for wid in _client_windows():
+        if wid not in exclude and is_capturable_window(wid, minimized=True):
+            try:
+                exe = Path(f"/proc/{_window_pid(wid)}/comm").read_text().strip()
+            except OSError:
+                exe = ""
+            found.append((wid, window_title(wid), exe))
+    return found
+
+
+# --------------------------------------------------------------------------- pantallas
+
+def list_monitors():
+    mons, rects = [], []
+    for line in _out(["xrandr", "--listmonitors"]).splitlines():
+        # " 0: +*eDP-1 1920/344x1080/194+0+0  eDP-1"
+        m = re.match(r"\s*\d+:\s+\+?(\*?)\S+\s+(\d+)/\d+x(\d+)/\d+([+-]\d+)([+-]\d+)", line)
+        if m:
+            w, h, x, y = (int(v) for v in m.groups()[1:])
+            mons.append(f"{w}x{h}" + (" (principal)" if m.group(1) else ""))
+            rects.append((x, y, x + w, y + h))
+    if not rects:
+        w, h = _root_size()
+        mons, rects = [f"{w}x{h}"], [(0, 0, w, h)]
+    G["MONITOR_RECTS"][:] = rects
+    return [(i, f"Pantalla {i + 1}  {m}") for i, m in enumerate(mons)]
+
+
+@_x((1920, 1080))
+def _root_size(d):
+    g = d.screen().root.get_geometry()  # no usar screen().width_in_pixels: no se actualiza
+    return g.width, g.height
+
+
+def _rects():
+    if not G["MONITOR_RECTS"]:
+        list_monitors()
+    return G["MONITOR_RECTS"]
+
+
+def screen_size():
+    l, t, r, b = _rects()[0]
+    return r - l, b - t
+
+
+def virtual_screen():
+    rs = _rects()
+    l, t = min(r[0] for r in rs), min(r[1] for r in rs)
+    return l, t, max(r[2] for r in rs) - l, max(r[3] for r in rs) - t
+
+
+def work_area_of_foreground():
+    fg = foreground_window()
+    rect = window_rect(fg) if fg else _rects()[0]
+    return _rects()[G["monitor_of_rect"](rect)]
+
+
+def fullscreen_monitor(wid):
+    list_monitors()  # el juego puede haber cambiado la resolución
+    l, t, r, b = window_rect(wid)
+    for i, (ml, mt, mr, mb) in enumerate(_rects()):
+        if l <= ml and t <= mt and r >= mr and b >= mb:
+            return i
+    return None
+
+
+# --------------------------------------------------------------------------- Wayland: permiso y PipeWire
+
+class Portal:
+    """Pide permiso para compartir la pantalla con xdg-desktop-portal (GNOME, KDE, Sway…)."""
+
+    NAME, PATH = "org.freedesktop.portal.Desktop", "/org/freedesktop/portal/desktop"
+    CAST = "org.freedesktop.portal.ScreenCast"
+
+    def __init__(self):
+        from gi.repository import Gio, GLib
+        self.Gio, self.GLib = Gio, GLib
+        self.bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+        self.session = None
+        self.count = 0
+
+    def prop(self, iface, name, default=0):
+        try:
+            r = self.bus.call_sync(self.NAME, self.PATH, "org.freedesktop.DBus.Properties", "Get",
+                                   self.GLib.Variant("(ss)", (iface, name)), None, 0, 5000, None)
+            return r.unpack()[0]
+        except self.GLib.Error:
+            return default
+
+    def request(self, iface, method, sig, args, opts, timeout=180):
+        """Llama al portal y espera su respuesta (el usuario puede tener que elegir algo)."""
+        Gio, GLib = self.Gio, self.GLib
+        self.count += 1
+        token = f"victus{os.getpid()}_{self.count}"
+        sender = self.bus.get_unique_name()[1:].replace(".", "_")
+        path = f"/org/freedesktop/portal/desktop/request/{sender}/{token}"
+        ctx = GLib.MainContext.new()
+        ctx.push_thread_default()
+        got = []
+        sub = self.bus.signal_subscribe(self.NAME, "org.freedesktop.portal.Request", "Response", path, None,
+                                        Gio.DBusSignalFlags.NONE, lambda *a: got.append(a[5].unpack()))
+        try:
+            opts = dict(opts, handle_token=GLib.Variant("s", token))
+            self.bus.call_sync(self.NAME, self.PATH, iface, method, GLib.Variant(sig, (*args, opts)),
+                               None, 0, 30000, None)
+            end = time.time() + timeout
+            while not got and time.time() < end:
+                if not ctx.iteration(False):
+                    time.sleep(0.02)
+        except GLib.Error as e:
+            raise ValueError(f"El escritorio no permite compartir la pantalla: {e.message}")
+        finally:
+            self.bus.signal_unsubscribe(sub)
+            ctx.pop_thread_default()
+        if not got:
+            raise ValueError("El permiso para compartir la pantalla no llegó a tiempo")
+        code, results = got[0]
+        if code:
+            raise ValueError("No se dio permiso para compartir la pantalla")
+        return results
+
+    def start(self, kind, cursor, token=None):
+        """kind: 1 = pantalla, 2 = ventana. Devuelve (nodo, tamaño o None, token para otra vez)."""
+        V = self.GLib.Variant
+        self.close()
+        r = self.request(self.CAST, "CreateSession", "(a{sv})", (),
+                         {"session_handle_token": V("s", f"victus{os.getpid()}s{self.count}")})
+        self.session = r["session_handle"]
+        opts = {"types": V("u", kind), "multiple": V("b", False)}
+        want = 2 if cursor else 1  # 2 = el cursor sale en la imagen, 1 = oculto
+        if self.prop(self.CAST, "AvailableCursorModes") & want:
+            opts["cursor_mode"] = V("u", want)
+        if self.prop(self.CAST, "version") >= 4:
+            opts["persist_mode"] = V("u", 2)  # recordar la elección hasta que se revoque
+            if token:
+                opts["restore_token"] = V("s", token)
+        self.request(self.CAST, "SelectSources", "(oa{sv})", (self.session,), opts)
+        r = self.request(self.CAST, "Start", "(osa{sv})", (self.session, ""), {})
+        if not r.get("streams"):
+            raise ValueError("No se eligió ninguna pantalla ni ventana")
+        node, props = r["streams"][0]
+        return node, props.get("size"), r.get("restore_token")
+
+    def open_fd(self):
+        r, fds = self.bus.call_with_unix_fd_list_sync(
+            self.NAME, self.PATH, self.CAST, "OpenPipeWireRemote",
+            self.GLib.Variant("(oa{sv})", (self.session, {})), None, 0, 10000, None, None)
+        return fds.get(r.unpack()[0])
+
+    def screenshot(self):
+        r = self.request("org.freedesktop.portal.Screenshot", "Screenshot", "(sa{sv})", ("",),
+                         {"interactive": self.GLib.Variant("b", False)})
+        return Path(urllib.parse.unquote(urllib.parse.urlparse(r["uri"]).path))
+
+    def close(self):
+        if self.session:
+            try:
+                self.bus.call_sync(self.NAME, self.session, "org.freedesktop.portal.Session", "Close",
+                                   None, None, 0, 3000, None)
+            except self.GLib.Error:
+                pass
+            self.session = None
+
+
+_portal = None
+_gst = []  # procesos de GStreamer abiertos
+
+
+def portal():
+    global _portal
+    if _portal is None:
+        try:
+            _portal = Portal()
+        except Exception as e:
+            raise ValueError(f"Falta python3-gi o no hay sesión de escritorio ({e})")
+    return _portal
+
+
+def _pipewire_input(src, fps):
+    """Arranca GStreamer, que escribe el vídeo de PipeWire en una tubería con nombre."""
+    for p in _gst:
+        if p.poll() is None:
+            p.kill()
+    _gst.clear()
+    fifo = Path(tempfile.mkdtemp(prefix="victus-")) / "video.y4m"
+    os.mkfifo(fifo, 0o600)
+    fd = portal().open_fd()
+    size = []
+    if src["types"] == 2 and src.get("size"):  # la ventana puede cambiar de tamaño: se ajusta al inicial
+        w, h = (max(2, int(v) // 2 * 2) for v in src["size"])
+        size = ["!", "videoscale", "add-borders=true", "!",
+                f"video/x-raw,width={w},height={h},pixel-aspect-ratio=1/1"]
+    # keepalive-time: repite la última imagen si la pantalla está quieta
+    args = ["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}", f"path={src['node']}", "do-timestamp=true",
+            "keepalive-time=100", "always-copy=true", "!", "videorate", "!",
+            f"video/x-raw,framerate={fps}/1", "!", "queue", "max-size-buffers=8", "!",
+            "videoconvert", "n-threads=4", *size, "!", "video/x-raw,format=I420", "!", "y4menc", "!",
+            "filesink", f"location={fifo}", "buffer-mode=unbuffered"]
+    CACHE.mkdir(parents=True, exist_ok=True)
+    with open(CACHE / "gstreamer.log", "wb") as log:
+        p = subprocess.Popen(args, pass_fds=(fd,), stdout=log, stderr=log)
+    os.close(fd)
+    _gst.append(p)
+
+    def clean():
+        p.wait()
+        shutil.rmtree(fifo.parent, ignore_errors=True)
+
+    threading.Thread(target=clean, daemon=True).start()
+    return ["-f", "yuv4mpegpipe", "-i", str(fifo)]
+
+
+@atexit.register
+def _cleanup():
+    for p in _gst:
+        if p.poll() is None:
+            p.kill()
+
+
+def prepare_source(app, src, go):
+    """En Wayland el sistema pregunta qué compartir (la primera vez): se espera sin bloquear la ventana."""
+    if src["kind"] != "portal":
+        go(src)
+        return
+    app.rec_btn.set_state("busy")
+    app.set_status("Elige qué compartir en el aviso del sistema…")
+    key = f"portal_token_{src['types']}"
+    token = app.cfg.get(key) if src["types"] == 1 else None  # la ventana se elige cada vez
+
+    def fail(msg):
+        app.rec_btn.set_state("idle")
+        app.set_status(msg, G["RED"])
+        app.notify_error("No se pudo grabar", msg)
+
+    def ready(node, size, new_token):
+        if new_token:
+            app.cfg[key] = new_token
+            app.save_cfg()
+        app.rec_btn.set_state("idle")
+        go(dict(src, node=node, size=size))
+
+    def work():
+        try:
+            res = portal().start(src["types"], src["cursor"], token)
+        except Exception as e:
+            app.root.after(0, fail, str(e))
+        else:
+            app.root.after(0, ready, *res)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+# --------------------------------------------------------------------------- captura y codificadores
+
+EVEN = "crop=trunc(iw/2)*2:trunc(ih/2)*2"
+
+
+def _display():
+    return os.environ.get("DISPLAY", ":0")
+
+
+def capture_source(src, fps):
+    """Igual que en Windows: (args de entrada, filtro, ¿frames en GPU?)."""
+    kind = src.get("kind", "monitor")
+    if kind == "portal":
+        return _pipewire_input(src, fps), EVEN, False
+    cursor = "0" if kind == "game" or src.get("game") else "1"
+    inp = ["-f", "x11grab", "-thread_queue_size", "64", "-framerate", str(fps), "-draw_mouse", cursor]
+    if kind in ("window", "game"):
+        return inp + ["-window_id", hex(src["hwnd"]), "-i", _display()], EVEN, False
+    if kind == "desktop":
+        l, t, w, h = virtual_screen()
+    else:
+        l, t, r, b = src["rect"] if kind == "region" else G["monitor_rect"](src.get("idx", 0))
+        vx, vy, vw, vh = virtual_screen()
+        l, t = max(l, vx), max(t, vy)
+        w, h = min(r, vx + vw) - l, min(b, vy + vh) - t
+    return (inp + ["-video_size", f"{w // 2 * 2}x{h // 2 * 2}", "-i", f"{_display()}+{l},{t}"],
+            "null", False)
+
+
+def video_pipeline(method, src, fps):
+    if isinstance(src, int):
+        src = {"kind": "monitor", "idx": src}
+    inp, vf, _gpu = capture_source(src, fps)
+    if method == "vaapi":
+        return (["-vaapi_device", G["CAPTURE"].get("vaapi") or "/dev/dri/renderD128"] + inp,
+                vf + ",format=nv12,hwupload")
+    if method == "nvenc":  # NVENC convierte el color en la GPU
+        return inp, vf
+    return inp, vf + ",scale=flags=fast_bilinear:threads=4,format=nv12"
+
+
+METHOD_NAMES = {"nvenc": "NVIDIA NVENC (GPU)", "vaapi": "Intel / AMD VAAPI (GPU)",
+                "x264": "Procesador (x264)"}
+
+
+def gpu_names():
+    return [l.split(": ", 1)[-1] for l in _out(["lspci"]).splitlines()
+            if re.search(r"VGA|3D controller|Display controller", l)]
+
+
+def _distro():
+    try:
+        return re.search(r'^PRETTY_NAME="?([^"\n]+)', Path("/etc/os-release").read_text(), re.M).group(1)
+    except (OSError, AttributeError):
+        return "Linux"
+
+
+def probe_system(monitor=0):
+    probe, enc, ffmpeg = G["_probe"], G["encoder_args"], G["FFMPEG"]
+    head = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y"]
+    pattern = ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30"]
+    end = ["-frames:v", "15"]
+    null = ["-f", "null", "-"]
+    res, node = {}, None
+    if WAYLAND:
+        missing = [n for n in ("pipewiresrc", "videorate", "videoconvert", "y4menc")
+                   if not _out(["gst-inspect-1.0", n])]
+        try:
+            ver = portal().prop(Portal.CAST, "version")
+        except ValueError as e:
+            ver, missing = 0, missing + [str(e)]
+        if not ver:
+            missing.append("xdg-desktop-portal con ScreenCast")
+        res["captura Wayland"] = (not missing, "falta: " + ", ".join(missing))
+    else:
+        inp, _vf, _g = capture_source({"kind": "monitor", "idx": max(0, monitor)}, 30)
+        res["captura X11"] = probe(head + inp + ["-frames:v", "1"] + null)
+    can_capture = all(ok for ok, _e in res.values())
+    audio = "pulse" in _out([ffmpeg, "-hide_banner", "-devices"])
+    res["audio (PulseAudio)"] = (audio, "este ffmpeg no lleva PulseAudio")
+    res["nvenc"] = probe(head + pattern + ["-vf", "format=nv12"] + end + enc("nvenc", "H.264", 25) + null)
+    res["vaapi"] = (False, "no hay ninguna gráfica en /dev/dri")
+    for dev in sorted(Path("/dev/dri").glob("renderD*")) if Path("/dev/dri").exists() else []:
+        res["vaapi"] = probe(head + ["-vaapi_device", str(dev)] + pattern +
+                             ["-vf", "format=nv12,hwupload"] + end + enc("vaapi", "H.264", 25) + null)
+        if res["vaapi"][0]:
+            node = str(dev)
+            break
+    res["x264"] = probe(head + pattern + ["-vf", "format=nv12"] + end + enc("x264", "H.264", 25) + null)
+    ok = [m for m in METHOD_NAMES if res[m][0]] if can_capture else []
+    first = (_out([ffmpeg, "-version"]).splitlines() or ["ffmpeg no encontrado"])[0]
+    lines = [f"{G['APP_NAME']} - diagnóstico {datetime.now():%Y-%m-%d %H:%M}",
+             f"{_distro()}  ·  {'Wayland' if WAYLAND else 'X11'}  ·  "
+             f"{os.environ.get('XDG_CURRENT_DESKTOP', '?')}", first,
+             "Gráficas: " + (", ".join(gpu_names()) or "ninguna"), ""]
+    for n, (good, err) in res.items():
+        lines.append(f"[{'OK' if good else 'FALLA'}] {n}" + ("" if good else "\n    " +
+                     err.replace(str(Path.home()), "~").replace("\n", "\n    ")))
+    return ok, {"wgc": True, "nv_direct": True, "vaapi": node}, "\n".join(lines) + "\n"
+
+
+# --------------------------------------------------------------------------- audio y cámara
+
+class PulseLoopback:
+    """Lo que suena en los altavoces: ffmpeg lee el «monitor» de la salida predeterminada."""
+
+    def ffmpeg_input(self, _port):
+        sink = _out(["pactl", "get-default-sink"]).strip()
+        return ["-f", "pulse", "-thread_queue_size", "1024", "-i",
+                sink + ".monitor" if sink else "@DEFAULT_MONITOR@"]
+
+    def start(self, _port, _alive=None):
+        pass
+
+    def stop(self):
+        pass
+
+
+def list_mics():
+    mics, name = [], None
+    for line in _out(["pactl", "list", "sources"]).splitlines():
+        line = line.strip()
+        if line.startswith("Name: "):
+            name = line[6:]
+        elif line.startswith("Description: ") and name:
+            if not name.endswith(".monitor"):
+                mics.append((line[13:], name))
+            name = None
+    return mics
+
+
+def mic_input_args(device):
+    return ["-f", "pulse", "-thread_queue_size", "1024", "-i", device]
+
+
+def list_cams():
+    cams = []
+    for d in sorted(Path("/sys/class/video4linux").glob("video*")):
+        try:
+            if (d / "index").read_text().strip() == "0":  # el resto son datos de la misma cámara
+                cams.append((f"{(d / 'name').read_text().strip()} ({d.name})", f"/dev/{d.name}"))
+        except OSError:
+            pass
+    return cams
+
+
+def cam_input_args(device, fast):
+    src = ["-f", "v4l2"]
+    if fast:
+        src += ["-input_format", "mjpeg", "-video_size", f"{G['CAM_W']}x{G['CAM_H']}", "-framerate", "30"]
+    return src + ["-i", device]
+
+
+# --------------------------------------------------------------------------- burbuja de la webcam
+
+class _XRect(ctypes.Structure):
+    _fields_ = [("x", ctypes.c_short), ("y", ctypes.c_short), ("w", ctypes.c_ushort), ("h", ctypes.c_ushort)]
+
+
+def bubble_shape(top, mask):
+    """Recorta la ventana con la forma de la máscara (extensión Shape de X11)."""
+    try:
+        x11 = ctypes.CDLL(ctypes.util.find_library("X11") or "libX11.so.6")
+        xext = ctypes.CDLL(ctypes.util.find_library("Xext") or "libXext.so.6")
+        x11.XOpenDisplay.restype = ctypes.c_void_p
+        x11.XOpenDisplay.argtypes = [ctypes.c_char_p]
+        x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+        xext.XShapeCombineRectangles.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+                                                 ctypes.c_int, ctypes.POINTER(_XRect)] + [ctypes.c_int] * 3
+        w, h = mask.size
+        data = mask.convert("L").point(lambda v: 255 if v > 127 else 0).tobytes()
+        rows = []
+        for y in range(h):
+            row = data[y * w:(y + 1) * w]
+            a, b = row.find(b"\xff"), row.rfind(b"\xff")
+            if a >= 0:
+                rows.append(_XRect(a, y, b - a + 1, 1))
+        top.update_idletasks()
+        d = x11.XOpenDisplay(None)
+        if d:
+            # wm_frame: la ventana exterior, que es la que se ve
+            xext.XShapeCombineRectangles(d, int(top.wm_frame(), 16), 0, 0, 0, (_XRect * len(rows))(*rows),
+                                         len(rows), 0, 0)
+            x11.XCloseDisplay(d)
+    except (OSError, ValueError, AttributeError):
+        pass  # sin la extensión, la burbuja se ve cuadrada
+
+
+# --------------------------------------------------------------------------- capturas y portapapeles
+
+def _grab_screen(rect=None):
+    """Imagen de un rectángulo absoluto, o de todo el escritorio."""
+    Image = G["Image"]
+    if WAYLAND:
+        path = portal().screenshot()
+        img = Image.open(path)
+        img.load()
+        path.unlink(missing_ok=True)  # el portal la deja en Imágenes; Victus guarda la suya
+        return img.convert("RGB")
+    src = {"kind": "region", "rect": rect} if rect else {"kind": "desktop"}
+    return _grab_x11(src)
+
+
+def _grab_x11(src, _method=None):
+    inp, vf, _g = capture_source(src, 30)
+    fd, tmp = tempfile.mkstemp(suffix=".png")
+    os.close(fd)
+    try:
+        r = G["run_quiet"]([G["FFMPEG"], "-hide_banner", "-loglevel", "error", "-y"] + inp +
+                           ["-vf", vf, "-frames:v", "1", "-pix_fmt", "rgb24", tmp])
+        if r.returncode:
+            raise RuntimeError(r.stderr.strip()[-200:])
+        img = G["Image"].open(tmp)
+        img.load()
+        return img
+    finally:
+        os.unlink(tmp)
+
+
+def copy_image_to_clipboard(img):
+    import io
+    if WAYLAND and shutil.which("wl-copy"):
+        args = ["wl-copy", "--type", "image/png"]
+    elif shutil.which("xclip"):
+        args = ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]
+    else:
+        return False
+    buf = io.BytesIO()
+    img.save(buf, "PNG", compress_level=1)
+    p = _spawn(args, stdin=subprocess.PIPE)  # se queda abierto hasta que se copie otra cosa
+    p.stdin.write(buf.getvalue())
+    p.stdin.close()
+    return True
+
+
+# --------------------------------------------------------------------------- atajos y sistema
+
+class GlobalHotkey(threading.Thread):
+    """F8, F9 y F10 en cualquier ventana (X11). En Wayland el sistema no lo permite: allí se
+    asignan en los ajustes del escritorio a «victus-record --grabar», «--pausar» y «--capturar»."""
+
+    VK_F8, VK_F9, VK_F10 = "F8", "F9", "F10"
+
+    def __init__(self, bindings):
+        super().__init__(daemon=True)
+        self.bindings, self.failed = bindings, []
+
+    def run(self):
+        if xdisplay is None:
+            self.failed = list(self.bindings)
+            return
+        d = xdisplay.Display()
+        root = d.screen().root
+        codes, last = {}, {}
+        for key, cb in self.bindings.items():
+            code = d.keysym_to_keycode(XK.string_to_keysym(key))
+            codes[code] = cb
+            err = xerror.CatchError(xerror.BadAccess)
+            for mods in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):  # Bloq Mayús y Bloq Núm
+                root.grab_key(code, mods, True, X.GrabModeAsync, X.GrabModeAsync, onerror=err)
+            d.sync()
+            if err.get_error():
+                self.failed.append(key)  # otra aplicación ya usa esa tecla
+        while True:
+            ev = d.next_event()
+            if ev.type == X.KeyPress and ev.detail in codes:
+                now = time.monotonic()
+                held = now - last.get(ev.detail, 0) < 0.4  # tecla mantenida: se repite sola
+                last[ev.detail] = now
+                if not held:
+                    codes[ev.detail]()
+
+
+def play_wav(path):
+    for args in (["paplay"], ["pw-play"], ["aplay", "-q"]):
+        if shutil.which(args[0]):
+            _spawn(args + [str(path)])
+            return
+
+
+def open_path(path):
+    _spawn(["xdg-open", str(path)])
+
+
+def reveal_path(path):
+    uri = Path(path).resolve().as_uri()
+    try:
+        ok = subprocess.run(["dbus-send", "--session", "--print-reply", "--dest=org.freedesktop.FileManager1",
+                             "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1.ShowItems",
+                             f"array:string:{uri}", "string:"], capture_output=True, timeout=5).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        ok = False
+    if not ok:
+        open_path(Path(path).parent)
+
+
+def to_recycle_bin(path):
+    try:
+        if subprocess.run(["gio", "trash", str(path)], capture_output=True, timeout=60).returncode == 0:
+            return
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    raise OSError("no se pudo mover a la papelera")
+
+
+# --------------------------------------------------------------------------- una sola copia
+
+COMMANDS = {"--grabar": "record", "--pausar": "pause", "--capturar": "shot"}
+_server = None
+
+
+def already_running():
+    """Si Victus ya está abierto le pasa la orden (o le pide que muestre su ventana)."""
+    global _server
+    addr = f"\0victus-record-{os.getuid()}"
+    cmd = next((COMMANDS[a] for a in sys.argv[1:] if a in COMMANDS), "show")
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        s.bind(addr)
+        s.listen(4)
+        _server = s
+        return False
+    except OSError:
+        s.close()
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(3)
+            c.connect(addr)
+            c.sendall(cmd.encode())
+    except OSError:
+        pass
+    return True
+
+
+def _serve(app):
+    while True:
+        try:
+            c, _a = _server.accept()
+            with c:
+                c.settimeout(2)
+                cmd = c.recv(32).decode("ascii", "replace")
+        except socket.timeout:
+            continue
+        except OSError:
+            return
+        if cmd == "record":
+            app.root.after(0, app.toggle, True)
+        elif cmd in ("pause", "shot", "show"):
+            app.root.after(0, app.tray_command, cmd)
+
+
+# --------------------------------------------------------------------------- instalación
+
+def _user_videos():
+    d = _out(["xdg-user-dir", "VIDEOS"]).strip()
+    return (Path(d) if d and Path(d) != Path.home() else Path.home() / "Videos") / "Grabaciones"
+
+
+def install(g):
+    """Sustituye en victus_record (g = sus variables globales) lo que es propio de Windows."""
+    global G
+    G = g
+    me = globals()
+    for name in ("foreground_window window_exists window_minimized window_title window_rect "
+                 "is_capturable_window list_windows list_monitors screen_size virtual_screen "
+                 "work_area_of_foreground fullscreen_monitor prepare_source capture_source video_pipeline "
+                 "METHOD_NAMES gpu_names probe_system list_mics mic_input_args list_cams cam_input_args "
+                 "bubble_shape copy_image_to_clipboard GlobalHotkey play_wav open_path reveal_path "
+                 "to_recycle_bin already_running").split():
+        assert name in g, name
+        g[name] = me[name]
+    g["_grab_gdi"], g["_grab_wgc"] = _grab_screen, _grab_x11
+    g["LoopbackAudio"], g["pyaudio"] = PulseLoopback, True
+    g["toplevel_hwnd"] = lambda root: root.winfo_id()
+    g["bubble_transparency"] = lambda top, key: None
+    g["overlay_style"] = lambda win: None
+    g["dark_title_bar"] = lambda root: None
+    g["TrayIcon"] = None      # sin bandeja: al cerrar la ventana se cierra el programa
+    g["WEBVIEW_OK"] = False   # fuentes web: todavía no
+    g["Segment"]._nudge = lambda self: None  # la captura entrega imágenes aunque la pantalla esté quieta
+
+    def bind_wheel(widget, callback):
+        widget.bind("<Button-4>", lambda _e: callback(1))
+        widget.bind("<Button-5>", lambda _e: callback(-1))
+    g["bind_wheel"] = bind_wheel
+
+    # carpetas
+    data = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "victus-record"
+    data.mkdir(parents=True, exist_ok=True)
+    g["DATA_DIR"], g["CONFIG_FILE"], g["DIAG_FILE"] = data, data / "config.json", data / "diagnostico.txt"
+    g["DEFAULT_OUT"] = _user_videos()
+    g["SOUND_DIR"], g["THUMB_DIR"] = CACHE / "sonidos", CACHE / "miniaturas"
+    g["FFMPEG"] = g["FFMPEG_NV"] = "ffmpeg"
+
+    # codificador VAAPI (Intel y AMD)
+    base_args = g["encoder_args"]
+
+    def encoder_args(method, codec, q):
+        if method == "vaapi":
+            return ["-c:v", "hevc_vaapi" if codec == "H.265" else "h264_vaapi", "-rc_mode", "CQP",
+                    "-qp", str(q), "-bf", "0"]
+        return base_args(method, codec, q)
+    g["encoder_args"] = encoder_args
+
+    # la webcam se añade al final con el procesador: VAAPI no puede codificar imágenes de la RAM
+    seg = g["Segment"]
+    overlay = seg._overlay_extras
+
+    def overlay_extras(self, origin, cam_job, webs):
+        cfg = self.cfg
+        if cfg["method"] == "vaapi":
+            self.cfg = dict(cfg, method="x264")
+        try:
+            return overlay(self, origin, cam_job, webs)
+        finally:
+            self.cfg = cfg
+    seg._overlay_extras = overlay_extras
+
+    # ffmpeg anterior al 5.1 (Ubuntu 22.04, Mint 21) llama -vsync a -fps_mode
+    m = re.search(r"ffmpeg version n?(\d+)\.(\d+)", _out(["ffmpeg", "-version"]))
+    if m and (int(m.group(1)), int(m.group(2))) < (5, 1):
+        job = g["FFmpegJob"]
+        init = job.__init__
+        job.__init__ = lambda self, args: init(self, ["-vsync" if a == "-fps_mode" else a for a in args])
+
+    # el aviso flotante saldría en el vídeo: mientras se graba solo hay sonidos
+    toast = g["Toast"]
+    show = toast.show
+
+    def quiet_show(self, *a, **kw):
+        app = getattr(self.root, "victus_app", None)
+        if app is not None and app.recorder is not None:
+            self.hide()
+        else:
+            show(self, *a, **kw)
+    toast.show = quiet_show
+
+    _patch_app(g)
+
+
+def _patch_app(g):
+    App = g["App"]
+    init, setup, source = App.__init__, App.setup_styles, App.build_source
+
+    def setup_styles(self):
+        import tkinter.font
+        self.root.victus_app = self
+        have = set(tkinter.font.families(self.root))
+        g["FONT"] = next((f for f in ("Noto Sans", "Ubuntu", "Cantarell", "Liberation Sans", "DejaVu Sans")
+                          if f in have), "TkDefaultFont")
+        setup(self)
+
+    def new_init(self):
+        init(self)
+        if WAYLAND:
+            self.mode_hint.config(text=self.MODE_HINTS[self.mode_var.get()])
+        if _server:
+            threading.Thread(target=_serve, args=(self,), daemon=True).start()
+
+    def build_source(self, from_hotkey=False):
+        if not WAYLAND:
+            return source(self, from_hotkey)
+        mode = self.mode_var.get()
+        if mode == "Región":
+            raise ValueError("En Wayland no se puede grabar una región: usa Pantalla o Ventana")
+        if mode == "Pantalla":
+            return {"kind": "portal", "types": 1, "cursor": True}, "Pantalla"
+        return {"kind": "portal", "types": 2, "cursor": mode == "Ventana"}, mode
+
+    App.setup_styles, App.__init__, App.build_source = setup_styles, new_init, build_source
+    if WAYLAND:
+        App.GAME_AUTO = "El sistema te preguntará qué ventana grabar"
+        App.MODE_HINTS = {
+            "Pantalla": "La primera vez, el sistema te pregunta qué pantalla compartir.",
+            "Ventana": "Al grabar, el sistema te pregunta qué ventana compartir.",
+            "Región": "No disponible en Wayland. Inicia sesión con X11 (Xorg) para usarla.",
+            "Juego": "Al grabar, elige la ventana del juego. Atajos: mira el LÉEME.",
+        }

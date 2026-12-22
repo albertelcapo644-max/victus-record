@@ -1,0 +1,3 @@
+#!/bin/sh
+# Abre Victus Record. Opciones: --grabar (empieza o para), --pausar, --capturar
+exec python3 /usr/share/victus-record/victus_record.py "$@"
