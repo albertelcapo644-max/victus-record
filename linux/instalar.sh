@@ -27,7 +27,7 @@ if command -v apt-get >/dev/null; then
         gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good
 elif command -v dnf >/dev/null; then
     # el ffmpeg completo está en RPM Fusion; si no lo tienes, Fedora trae ffmpeg-free
-    command -v ffmpeg >/dev/null || $sudo dnf install -y ffmpeg-free
+    command -v ffmpeg >/dev/null || $sudo dnf install -y ffmpeg-free openh264
     $sudo dnf install -y python3 python3-tkinter python3-pillow python3-pillow-tk python3-xlib python3-gobject \
         pulseaudio-utils xrandr xclip wl-clipboard xdg-utils \
         gstreamer1 pipewire-gstreamer gstreamer1-plugins-base-tools gstreamer1-plugins-good

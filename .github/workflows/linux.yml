@@ -40,10 +40,10 @@ jobs:
         include:
           - name: fedora
             image: fedora:latest
-            prep: dnf install -yq --setopt=install_weak_deps=False xorg-x11-server-Xvfb openbox xdotool glx-utils xsetroot diffutils tar pipewire-pulseaudio wireplumber dbus-daemon dbus-tools sway xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
+            prep: dnf install -yq --setopt=install_weak_deps=False xorg-x11-server-Xvfb openbox xdotool glx-utils xsetroot diffutils tar pipewire pipewire-pulseaudio wireplumber dbus-daemon dbus-tools sway xorg-x11-server-Xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
           - name: arch
             image: archlinux:latest
-            prep: pacman -Syu --noconfirm xorg-server-xvfb openbox xdotool mesa-utils xorg-xsetroot pipewire pipewire-pulse wireplumber sway xorg-xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
+            prep: pacman -Syu --noconfirm xorg-server-xvfb openbox xdotool mesa-utils xorg-xsetroot ttf-dejavu pipewire pipewire-pulse wireplumber sway xorg-xwayland xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk grim
     runs-on: ubuntu-latest
     container: ${{ matrix.image }}
     timeout-minutes: 15

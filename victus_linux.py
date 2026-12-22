@@ -429,7 +429,7 @@ def capture_source(src, fps):
     if kind == "portal":
         return _pipewire_input(src, fps), EVEN, False
     cursor = "0" if kind == "game" or src.get("game") else "1"
-    inp = ["-f", "x11grab", "-thread_queue_size", "64", "-framerate", str(fps), "-draw_mouse", cursor]
+    inp = ["-f", "x11grab", "-framerate", str(fps), "-draw_mouse", cursor]
     if kind in ("window", "game"):
         return inp + ["-window_id", hex(src["hwnd"]), "-i", _display()], EVEN, False
     if kind == "desktop":
@@ -455,8 +455,9 @@ def video_pipeline(method, src, fps):
     return inp, vf + ",scale=flags=fast_bilinear:threads=4,format=nv12"
 
 
+CPU_ENCODERS = ("libx264", "libopenh264", "mpeg4")  # del mejor al más básico
 METHOD_NAMES = {"nvenc": "NVIDIA NVENC (GPU)", "vaapi": "Intel / AMD VAAPI (GPU)",
-                "x264": "Procesador (x264)"}
+                "x264": "Procesador"}
 
 
 def gpu_names():
@@ -502,9 +503,16 @@ def probe_system(monitor=0):
         if res["vaapi"][0]:
             node = str(dev)
             break
-    res["x264"] = probe(head + pattern + ["-vf", "format=nv12"] + end + enc("x264", "H.264", 25) + null)
+    for cpu in CPU_ENCODERS:  # el ffmpeg de Fedora no lleva x264
+        G["CAPTURE"]["cpu"] = cpu
+        res["x264"] = probe(head + pattern + ["-vf", "format=nv12,format=yuv420p"] + end +
+                            enc("x264", "H.264", 25) + null)
+        if res["x264"][0]:
+            break
     ok = [m for m in METHOD_NAMES if res[m][0]] if can_capture else []
     first = (_out([ffmpeg, "-version"]).splitlines() or ["ffmpeg no encontrado"])[0]
+    if res["x264"][0]:
+        first += f"\nCodificador del procesador: {G['CAPTURE']['cpu']}"
     lines = [f"{G['APP_NAME']} - diagnóstico {datetime.now():%Y-%m-%d %H:%M}",
              f"{_distro()}  ·  {'Wayland' if WAYLAND else 'X11'}  ·  "
              f"{os.environ.get('XDG_CURRENT_DESKTOP', '?')}", first,
@@ -512,7 +520,8 @@ def probe_system(monitor=0):
     for n, (good, err) in res.items():
         lines.append(f"[{'OK' if good else 'FALLA'}] {n}" + ("" if good else "\n    " +
                      err.replace(str(Path.home()), "~").replace("\n", "\n    ")))
-    return ok, {"wgc": True, "nv_direct": True, "vaapi": node, "session": SESSION}, "\n".join(lines) + "\n"
+    return ok, {"wgc": True, "nv_direct": True, "vaapi": node, "session": SESSION,
+                "cpu": G["CAPTURE"]["cpu"]}, "\n".join(lines) + "\n"
 
 
 # --------------------------------------------------------------------------- audio y cámara
@@ -522,7 +531,7 @@ class PulseLoopback:
 
     def ffmpeg_input(self, _port):
         sink = _out(["pactl", "get-default-sink"]).strip()
-        return ["-f", "pulse", "-thread_queue_size", "1024", "-i",
+        return ["-f", "pulse", "-i",
                 sink + ".monitor" if sink else "@DEFAULT_MONITOR@"]
 
     def start(self, _port, _alive=None):
@@ -546,7 +555,7 @@ def list_mics():
 
 
 def mic_input_args(device):
-    return ["-f", "pulse", "-thread_queue_size", "1024", "-i", device]
+    return ["-f", "pulse", "-i", device]
 
 
 def list_cams():
@@ -815,6 +824,11 @@ def install(g):
         if method == "vaapi":
             return ["-c:v", "hevc_vaapi" if codec == "H.265" else "h264_vaapi", "-rc_mode", "CQP",
                     "-qp", str(q), "-bf", "0"]
+        cpu = g["CAPTURE"].get("cpu", "libx264")
+        if method == "x264" and cpu == "libopenh264":  # sin calidad constante: bitrate alto para 1080p60
+            return ["-c:v", cpu, "-pix_fmt", "yuv420p", "-b:v", {20: "16M", 25: "10M"}.get(q, "6M"), "-g", "120"]
+        if method == "x264" and cpu == "mpeg4":
+            return ["-c:v", cpu, "-pix_fmt", "yuv420p", "-q:v", {20: "2", 25: "4"}.get(q, "7"), "-g", "120"]
         return base_args(method, codec, q)
     g["encoder_args"] = encoder_args
 
@@ -834,10 +848,18 @@ def install(g):
 
     # ffmpeg anterior al 5.1 (Ubuntu 22.04, Mint 21) llama -vsync a -fps_mode
     m = re.search(r"ffmpeg version n?(\d+)\.(\d+)", _out(["ffmpeg", "-version"]))
-    if m and (int(m.group(1)), int(m.group(2))) < (5, 1):
-        job = g["FFmpegJob"]
-        init = job.__init__
-        job.__init__ = lambda self, args: init(self, ["-vsync" if a == "-fps_mode" else a for a in args])
+    old = m and (int(m.group(1)), int(m.group(2))) < (5, 1)
+    job = g["FFmpegJob"]
+    init = job.__init__
+
+    def job_init(self, args):
+        if old:
+            args = ["-vsync" if a == "-fps_mode" else a for a in args]
+        if "ultrafast" in args and g["CAPTURE"].get("cpu", "libx264") != "libx264":  # copia de la webcam
+            i = args.index("-c:v")
+            args = args[:i] + ["-c:v", "mpeg4", "-q:v", "2"] + args[args.index("-pix_fmt", i):]
+        init(self, args)
+    job.__init__ = job_init
 
     # el aviso flotante saldría en el vídeo: mientras se graba solo hay sonidos
     toast = g["Toast"]

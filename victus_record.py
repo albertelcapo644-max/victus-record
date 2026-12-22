@@ -1278,6 +1278,10 @@ class Segment:
         final = None
         if self.mkv.exists() and self.mkv.stat().st_size > 0:
             has_audio = self.mka.exists() and self.mka.stat().st_size > 0
+            if has_audio and "Audio:" not in run_quiet([FFMPEG, "-hide_banner", "-i", str(self.mka)]).stderr:
+                log.append("El audio no se pudo leer: se guarda solo el vídeo")
+                self.mka.unlink(missing_ok=True)
+                has_audio = False
             args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
             if has_audio:
                 vt, at = self.video.t0, self.audio_job.t0
