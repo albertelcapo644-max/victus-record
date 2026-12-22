@@ -657,7 +657,7 @@ class PulseLoopback:
         return PULSE + ["-i",
                 sink + ".monitor" if sink else "@DEFAULT_MONITOR@"]
 
-    def start(self, _port, _alive=None):
+    def start(self, *_a):
         pass
 
     def stop(self):

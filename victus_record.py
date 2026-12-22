@@ -935,37 +935,29 @@ def probe_system(monitor=0):
 
 # --------------------------------------------------------------------------- audio del sistema
 
-class LoopbackAudio:
-    """Captura lo que suena en los altavoces y lo envía a ffmpeg por TCP local.
+class ClockedAudio:
+    """Envía sonido a ffmpeg por TCP local, colocando cada trozo en su instante real.
 
-    WASAPI no entrega datos cuando no suena nada, así que se rellena con silencio según
-    el reloj para que el audio no se desincronice del vídeo.
+    El sistema y el micrófono comparten «origin», el instante cero del audio: aunque uno tarde más
+    en abrirse, los dos quedan en su sitio. Si faltan datos (no suena nada, un tirón del PC) se
+    rellena con silencio, y si llegan tarde se descarta lo que sobra: el retraso no se acumula.
     """
 
-    _pa = None                      # PortAudio se inicia una vez para toda la app:
-    _pa_lock = threading.Lock()     # crearlo y cerrarlo en cada tramo lo hacía fallar
+    rate, channels = 48000, 2
+    sock = None
+    running = False
+    stopped = False
 
     def __init__(self):
-        with LoopbackAudio._pa_lock:
-            if LoopbackAudio._pa is None:
-                LoopbackAudio._pa = pyaudio.PyAudio()
-        self.pa = LoopbackAudio._pa
-        self._stop_lock = threading.Lock()
-        self.stopped = False
-        self.dev = self.pa.get_default_wasapi_loopback()
-        self.rate = int(self.dev["defaultSampleRate"])
-        self.channels = max(1, min(int(self.dev["maxInputChannels"]), 8))
+        self.queue = collections.deque()  # (instante en que llegó, datos)
         self.frame_bytes = 2 * self.channels
-        self.queue = collections.deque()
-        self.stream = None
-        self.sock = None
-        self.running = False
+        self._stop_lock = threading.Lock()
 
     def ffmpeg_input(self, port):
         return ["-f", "s16le", "-ar", str(self.rate), "-ac", str(self.channels),
                 "-i", f"tcp://127.0.0.1:{port}?listen=1"]
 
-    def start(self, port, alive=lambda: True):
+    def connect(self, port, alive):
         # ffmpeg abre el puerto al arrancar; reintentamos hasta que escuche
         deadline = time.time() + 10
         while True:
@@ -978,8 +970,120 @@ class LoopbackAudio:
                 if time.time() > deadline:
                     raise
                 time.sleep(0.05)
+        self.sock.settimeout(None)  # si ffmpeg va lento se espera; no se corta el sonido
         self.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.running = True
+
+    def pump(self, origin):
+        threading.Thread(target=self._pump, args=(origin,), daemon=True).start()
+
+    def _pump(self, origin):
+        written = 0  # muestras enviadas; la número n corresponde al instante origin + n / rate
+        rate, size = self.rate, self.frame_bytes
+        try:
+            while self.running:
+                time.sleep(0.01)
+                chunks, end = [], None
+                while self.queue:
+                    end, data = self.queue.popleft()
+                    chunks.append(data)
+                if chunks:
+                    data = b"".join(chunks)
+                    n = len(data) // size
+                    lead = int(written + n - (end - origin) * rate)  # > 0: vamos retrasados
+                    if lead > rate * 0.04:
+                        data = data[lead * size:]
+                    elif lead < -rate * 0.04:
+                        data = b"\0" * (-lead * size) + data
+                else:
+                    gap = int((time.perf_counter() - origin) * rate) - written
+                    if gap < rate * 0.15:
+                        continue
+                    data = b"\0" * int(gap - rate * 0.1) * size  # no suena nada
+                if data:
+                    self.sock.sendall(data)
+                    written += len(data) // size
+        except OSError:
+            pass
+
+    def close_source(self):
+        pass
+
+    def stop(self):
+        with self._stop_lock:  # se puede llamar desde varios hilos: solo actúa la primera vez
+            if self.stopped:
+                return
+            self.stopped = True
+        self.running = False
+        try:
+            self.close_source()
+        except Exception:
+            pass
+        try:
+            if self.sock:
+                self.sock.shutdown(socket.SHUT_RDWR)
+                self.sock.close()
+        except OSError:
+            pass
+
+
+class MicAudio(ClockedAudio):
+    """El micrófono, leído por su propio ffmpeg."""
+
+    def __init__(self, device):
+        super().__init__()
+        self.error = None
+        self.proc = subprocess.Popen(
+            [FFMPEG, "-hide_banner", "-loglevel", "error"] + mic_input_args(device) +
+            ["-ac", str(self.channels), "-ar", str(self.rate), "-f", "s16le", "-flush_packets", "1", "pipe:1"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            creationflags=NO_WINDOW | ABOVE_NORMAL)
+        die_with_app(self.proc)
+
+    def start(self, port, origin, alive=lambda: True):
+        threading.Thread(target=self._read, daemon=True).start()
+        self.connect(port, alive)
+        self.pump(origin)
+
+    def _read(self):
+        fd, rest = self.proc.stdout.fileno(), b""
+        while True:
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            now = time.perf_counter()
+            data = rest + data
+            whole = len(data) - len(data) % self.frame_bytes
+            rest = data[whole:]
+            self.queue.append((now, data[:whole]))
+        if not self.stopped:
+            self.error = "El micrófono dejó de funcionar: " + \
+                self.proc.stderr.read().decode("utf-8", "replace").strip()[-160:]
+
+    def close_source(self):
+        self.proc.kill()
+
+
+class LoopbackAudio(ClockedAudio):
+    """Lo que suena en los altavoces (WASAPI loopback, que no entrega datos si no suena nada)."""
+
+    _pa = None                      # PortAudio se inicia una vez para toda la app:
+    _pa_lock = threading.Lock()     # crearlo y cerrarlo en cada tramo lo hacía fallar
+
+    def __init__(self):
+        super().__init__()
+        with LoopbackAudio._pa_lock:
+            if LoopbackAudio._pa is None:
+                LoopbackAudio._pa = pyaudio.PyAudio()
+        self.pa = LoopbackAudio._pa
+        self.dev = self.pa.get_default_wasapi_loopback()
+        self.rate = int(self.dev["defaultSampleRate"])
+        self.channels = max(1, min(int(self.dev["maxInputChannels"]), 8))
+        self.frame_bytes = 2 * self.channels
+        self.stream = None
+
+    def start(self, port, origin, alive=lambda: True):
+        self.connect(port, alive)
         # el audio de Windows (WASAPI) necesita COM iniciado en el hilo que abre el stream;
         # al reanudar una pausa esto se hace desde un hilo secundario
         ctypes.windll.ole32.CoInitializeEx(None, 0)
@@ -995,52 +1099,16 @@ class LoopbackAudio:
                 if attempt == 7:
                     raise
                 time.sleep(0.25)
-        threading.Thread(target=self._pump, daemon=True).start()
+        self.pump(origin)
 
     def _on_audio(self, data, _frames, _time, _status):
-        self.queue.append(data)
+        self.queue.append((time.perf_counter(), data))
         return (None, pyaudio.paContinue)
 
-    def _pump(self):
-        start = time.perf_counter()
-        written = 0  # frames enviados
-        try:
-            while self.running:
-                time.sleep(0.01)
-                while self.queue:
-                    chunk = self.queue.popleft()
-                    n = len(chunk) // self.frame_bytes
-                    expected = (time.perf_counter() - start) * self.rate
-                    if written - expected > self.rate * 0.25:
-                        continue  # vamos adelantados (llegó tarde tras rellenar): descartar
-                    self.sock.sendall(chunk)
-                    written += n
-                expected = (time.perf_counter() - start) * self.rate
-                gap = int(expected - written - self.rate * 0.05)
-                if gap > 0:  # silencio real: rellenar con ceros
-                    self.sock.sendall(b"\0" * gap * self.frame_bytes)
-                    written += gap
-        except OSError:
-            pass
-
-    def stop(self):
-        with self._stop_lock:  # se puede llamar desde varios hilos: solo actúa la primera vez
-            if self.stopped:
-                return
-            self.stopped = True
-        self.running = False
-        try:
-            if self.stream:
-                self.stream.stop_stream()
-                self.stream.close()
-        except Exception:
-            pass
-        try:
-            if self.sock:
-                self.sock.shutdown(socket.SHUT_RDWR)
-                self.sock.close()
-        except OSError:
-            pass
+    def close_source(self):
+        if self.stream:
+            self.stream.stop_stream()
+            self.stream.close()
 
 
 def free_port():
@@ -1088,6 +1156,8 @@ class FFmpegJob:
     Con cada línea de progreso (time=...) se calcula  reloj_actual - time; el mínimo de esos
     valores es el instante real en que empezó lo grabado (los retrasos solo lo aumentan).
     """
+
+    fixed_t0 = None  # instante de inicio exacto, si se conoce
 
     def __init__(self, args):
         self.log = []
@@ -1163,7 +1233,8 @@ class Segment:
         self.web_jobs = []                 # [(job, archivo, fuente)]
         self.video = None
         self.audio_job = None
-        self.audio = None
+        self.audio = None        # audio del sistema
+        self.mic_audio = None    # micrófono (en Linux lo abre ffmpeg directamente)
         self.mkv = None      # vídeo en curso (la interfaz muestra su tamaño)
         self.mka = None      # audio en curso
         self.extra_log = []
@@ -1204,7 +1275,12 @@ class Segment:
                 self.extra_log.append(f"Audio del sistema no disponible: {e}")
                 self.audio = None
         if c["mic"] and c.get("mic_device"):
-            aargs += mic_input_args(c["mic_device"])
+            if WINDOWS:
+                self.mic_audio = MicAudio(c["mic_device"])
+                mic_port = free_port()
+                aargs += self.mic_audio.ffmpeg_input(mic_port)
+            else:
+                aargs += mic_input_args(c["mic_device"])
             self.mic_input = n
             n += 1
         stereo = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -1247,13 +1323,18 @@ class Segment:
             self.web_jobs.append((job, path, wsrc))
         if n:
             self.audio_job = FFmpegJob(aargs)
-            if self.audio:
-                try:
-                    self.audio.start(port, self.audio_job.alive)
-                except Exception as e:
-                    self.extra_log.append(f"No se pudo conectar el audio: {e}")
-                    self.stop()
-                    raise
+            origin = time.perf_counter()
+            try:  # ffmpeg abre sus entradas en este mismo orden
+                if self.audio:
+                    self.audio.start(port, origin, self.audio_job.alive)
+                if self.mic_audio:
+                    self.mic_audio.start(mic_port, origin, self.audio_job.alive)
+            except Exception as e:
+                self.extra_log.append(f"No se pudo conectar el audio: {e}")
+                self.stop()
+                raise
+            if WINDOWS:
+                self.audio_job.fixed_t0 = origin  # se sabe con exactitud: no hace falta estimarlo
         threading.Thread(target=self._wait, daemon=True).start()
 
     def set_mic_volume(self, value):
@@ -1279,9 +1360,9 @@ class Segment:
         self.video.quit(nudge=self._nudge)
         if self.audio_job:
             self.audio_job.quit()
-        if self.audio:
-            # un momento para que ffmpeg lea lo último antes de cortar el audio
-            threading.Timer(0.5, self.audio.stop).start()
+        for a in (self.audio, self.mic_audio):
+            if a:  # un momento para que ffmpeg lea lo último antes de cortar el audio
+                threading.Timer(0.5, a.stop).start()
 
     def _wait(self):
         code = self.video.proc.wait()
@@ -1291,8 +1372,11 @@ class Segment:
                 self.audio_job.proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 self.audio_job.proc.kill()
-        if self.audio:
-            self.audio.stop()
+        for a in (self.audio, self.mic_audio):
+            if a:
+                a.stop()
+        if self.mic_audio and self.mic_audio.error:
+            self.extra_log.append(self.mic_audio.error)
         if self.cam_job:
             self.cam["feed"].detach()
             self.cam_job.quit()
@@ -1317,6 +1401,8 @@ class Segment:
                 has_audio = False
             args = [FFMPEG, "-hide_banner", "-loglevel", "error", "-y"]
             if has_audio:
+                if self.audio_job.fixed_t0 is not None:
+                    self.audio_job.t0 = self.audio_job.fixed_t0
                 vt, at = self.video.t0, self.audio_job.t0
                 delay = (at - vt) if (vt is not None and at is not None) else 0.0
                 # el que empezó después se retrasa para que coincidan
@@ -1501,6 +1587,9 @@ class Recorder:
             self.logs.append(f"No se pudo reanudar: {e}")
             seg = self.current
             if seg:  # cerrar y borrar el tramo que no llegó a arrancar
+                for a in (seg.audio, seg.mic_audio):
+                    if a:
+                        a.stop()
                 for job in (seg.video, seg.audio_job):
                     if job and job.alive():
                         job.proc.kill()
