@@ -11,8 +11,10 @@ Grabador de pantalla para Windows y Linux que graba con la tarjeta gráfica, no 
 - **Audio del sistema y micrófono**, con volumen del micrófono ajustable mientras grabas.
 - **Pausa** sin cortes: los tramos se unen en un único MP4.
 - **Webcam** en una burbuja que colocas donde quieras.
+- **Fuentes web** (Windows): chat, alertas o widgets encima de la grabación, con fondo transparente.
+- **Mis grabaciones**: lista con miniaturas para ver, renombrar o borrar tus vídeos.
 - **Capturas de pantalla** en PNG, copiadas al portapapeles.
-- Graba primero en MKV y escribe a disco cada segundo: si el PC se cuelga, no pierdes el vídeo.
+- Graba primero en MKV y escribe a disco cada segundo: si el PC se cuelga, el vídeo se recupera al volver a abrir el programa.
 
 | Atajo | Acción |
 |---|---|
@@ -37,15 +39,15 @@ Si Windows muestra «Windows protegió su PC», es porque el instalador no tiene
 
 ## Linux
 
-La versión de Linux es nueva: si algo falla, abre un [issue](../../issues) con lo que salga en «Vídeo → Ver diagnóstico».
+La versión de Linux es una **beta**. Está probada en Ubuntu, Fedora y Arch con pruebas automáticas, pero no con gráficas, webcam ni micrófono reales. Si algo falla, abre un [issue](../../issues) con lo que salga en «Vídeo → Ver diagnóstico».
 
-**Ubuntu, Debian y Mint:** descarga el `.deb` de [Releases](../../releases/latest) e instálalo:
+**Ubuntu, Debian y Mint:** descarga `VictusRecord-Linux.deb` de [Releases](../../releases/latest) e instálalo:
 
 ```bash
-sudo apt install ./victus-record_*_all.deb
+sudo apt install ./VictusRecord-Linux.deb
 ```
 
-**Fedora, Arch y openSUSE:** descarga el `.tar.gz`, descomprímelo y ejecuta `./instalar.sh` dentro de la carpeta. Pide `sudo` para instalar los programas que falten. Para desinstalar: `./instalar.sh --quitar`.
+**Fedora, Arch y openSUSE:** descarga `VictusRecord-Linux.tar.gz`, descomprímelo y ejecuta `./instalar.sh` dentro de la carpeta. Pide `sudo` para instalar los programas que falten. Para desinstalar: `./instalar.sh --quitar`.
 
 En Fedora, el FFmpeg que viene de serie no lleva x264. Victus Record usa otro codificador, pero la calidad mejora con el FFmpeg completo de [RPM Fusion](https://rpmfusion.org).
 

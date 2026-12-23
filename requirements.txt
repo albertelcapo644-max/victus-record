@@ -1,2 +1,3 @@
-pyaudiowpatch
+pyaudiowpatch; sys_platform == 'win32'
 pillow
+pywebview; sys_platform == 'win32'

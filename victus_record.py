@@ -920,6 +920,8 @@ def probe_system(monitor=0):
         th.join()
     if not res["captura Windows"][0]:  # segundo intento a solas, por si fue por ir todo a la vez
         run("captura Windows")
+    if res["nvenc"][0] and res["captura Windows"][0] and not res["nvenc directo"][0]:
+        run("nvenc directo")
     caps = {"wgc": res["captura Windows"][0], "nv_direct": res["nvenc directo"][0]}
     can_capture = caps["wgc"] or res["captura GDI"][0]
     ok = [m for m in METHOD_NAMES if res[m][0]] if can_capture else []
@@ -4038,6 +4040,34 @@ def already_running():
     return True
 
 
+def self_test():
+    """--probar: graba unos segundos, hace una captura y se cierra (para comprobar el instalador)."""
+    app = App()
+    root = app.root
+    end = time.time() + 60
+
+    def when(ready, then):
+        if ready() or time.time() > end:
+            then()
+        else:
+            root.after(200, when, ready, then)
+
+    def stop():
+        app.toggle()
+        when(lambda: not app.recorder, shot)
+
+    def shot():
+        app.screenshot()
+        root.after(3000, app.quit_app)
+
+    def begin():
+        app.toggle()
+        root.after(6000, stop)
+
+    root.after(1000, when, lambda: app.rec_btn.state == "idle" and app.cfg.get("method"), begin)
+    app.run()
+
+
 if not WINDOWS:
     import victus_linux
     victus_linux.install(globals())
@@ -4046,5 +4076,7 @@ if not WINDOWS:
 if __name__ == "__main__":
     if len(sys.argv) > 2 and sys.argv[1] == "--web-source":
         run_web_source(sys.argv[2])
+    elif "--probar" in sys.argv[1:]:
+        self_test()
     elif not already_running():
         App().run()

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Victus Record</title>
-<meta name="claude:search" content="Página de producto de Victus Record, un grabador de pantalla gratuito para Windows que graba con la tarjeta gráfica. Muestra la ventana de la aplicación, sus cuatro modos de grabación, atajos de teclado, uso de CPU, reseñas que los visitantes pueden dejar, requisitos y la descarga del instalador. Estilo oscuro con turquesa, como una landing page de software.">
+<meta name="claude:search" content="Página de producto de Victus Record, un grabador de pantalla gratuito para Windows y Linux que graba con la tarjeta gráfica. Muestra la ventana de la aplicación, sus cuatro modos de grabación, atajos de teclado, uso de CPU, reseñas que los visitantes pueden dejar, requisitos y la descarga del instalador. Estilo oscuro con turquesa, como una landing page de software.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700;800&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -27,6 +27,7 @@ img{max-width:100%}
 .btn{display:inline-flex;align-items:center;gap:10px;min-height:48px;padding:0 24px;border-radius:999px;background:var(--ac);color:#062523;font-weight:700;text-decoration:none;font-family:Sora,sans-serif}
 .btn:hover{background:#6ff3e8}
 .btn:focus-visible,a:focus-visible{outline:3px solid #fff;outline-offset:3px}
+code{font-size:.92em;overflow-wrap:anywhere}
 .btn.ghost{background:transparent;color:var(--ink);border:2px solid var(--line)}
 .btn.ghost:hover{border-color:var(--ac)}
 
@@ -199,14 +200,14 @@ footer .logo{font-size:16px;margin-right:auto}
 <header class="band hero" id="inicio">
   <div class="wrap">
     <div>
-      <span class="tag">Gratis · Windows 10 y 11</span>
+      <span class="tag">Gratis · Windows 10 y 11 · Linux (beta)</span>
       <h1>Graba tu pantalla con la tarjeta gráfica, no con el procesador</h1>
       <p class="lead">Victus Record graba juegos, ventanas o una zona de la pantalla a 1080p y 60 FPS, con el audio del sistema, tu micrófono y tu webcam. La codificación la hace la GPU, así que tus juegos siguen fluidos mientras grabas.</p>
       <div class="cta">
         <a class="btn" id="dl-top" href="#descargar">Descargar para Windows</a>
-        <a class="btn ghost" href="#funciones">Ver funciones</a>
+        <a class="btn ghost" href="#linux">Linux (beta)</a>
       </div>
-      <p class="small">Versión 1.0.0 · Instalador de 38 MB · Sin anuncios ni marcas de agua</p>
+      <p class="small">Versión 1.1.0 · Instalador de 44 MB · Sin anuncios ni marcas de agua</p>
     </div>
 
     <div class="stage" aria-label="Ventana de Victus Record grabando, con la burbuja de la webcam">
@@ -351,24 +352,44 @@ footer .logo{font-size:16px;margin-right:auto}
       <div>
         <h2>Descarga Victus Record</h2>
         <p class="lead">Instalación en un minuto, sin permisos de administrador. Incluye todo lo necesario: no hace falta instalar nada más.</p>
-        <div class="cta"><a class="btn" id="dl-main" href="#descargar">Descargar instalador · 38 MB</a></div>
-        <h3 style="margin-top:8px">Requisitos</h3>
+        <div class="cta"><a class="btn" id="dl-main" href="#descargar">Descargar para Windows · 44 MB</a></div>
+        <h3 style="margin-top:8px">Requisitos en Windows</h3>
         <ul class="req">
           <li>Windows 10 (versión 2004 o posterior) o Windows 11, de 64 bits</li>
           <li>Recomendado: gráfica NVIDIA, AMD o Intel con codificador de vídeo</li>
           <li>Sin gráfica compatible también graba, usando el procesador</li>
+          <li>Orientativo: procesador de 4 núcleos y 4 GB de RAM; para grabar juegos, 6 núcleos y 16 GB</li>
+          <li>Unos 150 MB para el programa, más el espacio de tus vídeos</li>
           <li>Opcional: micrófono y webcam</li>
         </ul>
       </div>
       <div>
         <h3>Cómo instalarlo</h3>
         <ol class="steps">
-          <li>Abre «Victus Record Setup 1.0.0.exe» y sigue el asistente.</li>
+          <li>Abre «VictusRecord-Setup.exe» y sigue el asistente.</li>
           <li>Abre Victus Record desde el menú Inicio o el Escritorio.</li>
           <li>Pulsa F9 para empezar a grabar. Los vídeos se guardan en Vídeos\Grabaciones.</li>
         </ol>
         <div class="note"><b>¿Sale «Windows protegió su PC»?</b> Es normal en programas nuevos sin firma digital. Pulsa «Más información» y luego «Ejecutar de todas formas».</div>
         <div class="note">Para desinstalarlo: Configuración → Aplicaciones → Victus Record. Tus vídeos no se borran.</div>
+      </div>
+    </div>
+    <div class="dlbox" id="linux" style="margin-top:20px">
+      <div>
+        <h2>Para Linux (beta)</h2>
+        <p class="lead">Graba la pantalla con el sonido del sistema en X11 y en Wayland. Es una versión nueva: si algo falla, cuéntalo en GitHub.</p>
+        <div class="cta">
+          <a class="btn" href="https://github.com/albertelcapo644-max/victus-record/releases/latest/download/VictusRecord-Linux.deb">Ubuntu, Debian y Mint · .deb</a>
+          <a class="btn ghost" href="https://github.com/albertelcapo644-max/victus-record/releases/latest/download/VictusRecord-Linux.tar.gz">Fedora y Arch · .tar.gz</a>
+        </div>
+      </div>
+      <div>
+        <h3>Cómo instalarlo</h3>
+        <ol class="steps">
+          <li><span>Con el .deb: <code>sudo apt install ./VictusRecord-Linux.deb</code></span></li>
+          <li><span>Con el .tar.gz: descomprímelo y ejecuta <code>./instalar.sh</code> dentro de la carpeta.</span></li>
+        </ol>
+        <div class="note">Todavía no tiene fuentes web ni icono junto al reloj. En Wayland no hay modo Región y los atajos se crean en los ajustes del escritorio. <a href="https://github.com/albertelcapo644-max/victus-record#linux">Ver los detalles</a></div>
       </div>
     </div>
   </div>
@@ -377,7 +398,7 @@ footer .logo{font-size:16px;margin-right:auto}
 <footer>
   <div class="wrap">
     <a class="logo" href="#inicio"><span class="ring"></span>Victus <b>Record</b></a>
-    <span>Versión 1.0.0</span>
+    <span>Versión 1.1.0</span>
     <span>Incluye FFmpeg, con licencia GPL (texto incluido en el programa)</span>
     <a href="https://github.com/albertelcapo644-max/victus-record">Código en GitHub</a>
   </div>
@@ -395,6 +416,9 @@ footer .logo{font-size:16px;margin-right:auto}
     pause: '<circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/>',
     cam: '<circle cx="12" cy="11" r="7"/><circle cx="12" cy="11" r="2.5"/><path d="M8 21h8"/>',
     shot: '<path d="M4 8V5h3M17 5h3v3M20 16v3h-3M7 19H4v-3"/><circle cx="12" cy="12" r="3"/>',
+    web: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
+    list: '<rect x="3" y="5" width="6" height="5" rx="1"/><rect x="3" y="14" width="6" height="5" rx="1"/><path d="M12 7.5h9M12 16.5h9"/>',
+    bell: '<path d="M6 16v-5a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>',
     safe: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>'
   };
   const feats = [
@@ -403,7 +427,10 @@ footer .logo{font-size:16px;margin-right:auto}
     ["pause", "Pausa sin cortes", "Pausa y sigue cuantas veces quieras con F8. Al terminar tienes un solo vídeo, con el audio sincronizado."],
     ["cam", "Webcam donde quieras", "Una burbuja flotante, redonda o rectangular, que arrastras a cualquier parte y cambias de tamaño con la rueda del ratón."],
     ["shot", "Capturas de pantalla", "F10 guarda un PNG y lo copia al portapapeles para pegarlo en Discord, WhatsApp o Word. Funciona en juegos a pantalla completa."],
-    ["safe", "Tus vídeos, a salvo", "Graba primero en MKV y lo escribe a disco cada segundo: si el PC se cuelga, no pierdes la grabación. Al parar lo convierte a MP4 en un momento."]
+    ["safe", "Tus vídeos, a salvo", "Graba primero en MKV y lo escribe a disco cada segundo: si el PC se cuelga, la grabación se recupera al volver a abrir el programa."],
+    ["web", "Fuentes web", "Pon el chat, las alertas o un widget encima de tu grabación, con fondo transparente. De momento, solo en Windows."],
+    ["list", "Mis grabaciones", "Tus vídeos en una lista con miniatura, duración y tamaño, para verlos, renombrarlos o borrarlos sin buscar la carpeta."],
+    ["bell", "Sabes cuándo graba", "Sonidos al empezar, pausar y guardar, avisos que no salen en el vídeo y un icono junto al reloj que se pone rojo."]
   ];
   document.getElementById("feats").innerHTML = feats.map(([i, t, d]) =>
     `<div class="feat"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ico[i]}</svg><h3>${t}</h3><p>${d}</p></div>`).join("");
