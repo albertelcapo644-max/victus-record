@@ -739,7 +739,29 @@ def region_crop(src):
 # Cómo se captura en este PC (lo decide probe_system):
 #   wgc        Windows Graphics Capture; si no funciona se usa GDI (compatible, más lento)
 #   nv_direct  NVENC acepta la imagen directamente de la GPU; si no, pasa por la RAM
-CAPTURE = {"wgc": True, "nv_direct": True}
+#   qsv_direct, amf_direct  lo mismo con Intel y AMD (gasta varias veces menos procesador)
+CAPTURE = {"wgc": True, "nv_direct": True, "qsv_direct": False, "amf_direct": False}
+GPU_VENDORS = {"qsv": "0x8086", "amf": "0x1002"}  # la captura tiene que hacerse en la misma gráfica
+
+
+def color_tag(matrix="bt709"):
+    """Anota en el vídeo con qué fórmula se convirtió el color, para que se vea igual en todas partes."""
+    return f",setparams=range=tv:color_primaries=bt709:color_trc=bt709:colorspace={matrix}"
+
+
+def to_nv12():
+    """Conversión de color en el procesador. Más hilos gastan más CPU: solo en pantallas grandes."""
+    w, h = virtual_screen()[2:]
+    return (f",scale=flags=fast_bilinear:threads={2 if w * h <= 2560 * 1440 else 4}"
+            ":out_color_matrix=bt709:out_range=tv,format=nv12" + color_tag())
+
+
+def direct_pipeline(method, inp, vf):
+    """La imagen capturada va directa al codificador, sin salir de la gráfica."""
+    if method == "nvenc":  # NVENC convierte siempre con la fórmula 601
+        return inp, vf + color_tag("smpte170m")
+    inp = ["-init_hw_device", f"d3d11va=dx,vendor_id={GPU_VENDORS[method]}", "-filter_hw_device", "dx"] + inp
+    return inp, vf + color_tag() + (",hwmap=derive_device=qsv,format=qsv" if method == "qsv" else "")
 
 
 def window_rect(hwnd):
@@ -828,13 +850,12 @@ def video_pipeline(method, src, fps):
     if isinstance(src, int):
         src = {"kind": "monitor", "idx": src}
     inp, vf, on_gpu = capture_source(src, fps)
-    if method == "nvenc" and (CAPTURE["nv_direct"] or not on_gpu):
-        # Copia cero: la textura capturada va directa a NVENC, que convierte el color en la GPU.
-        return inp, vf
-    # Quick Sync / x264: se baja a RAM (barato) -> conversión rápida a NV12
-    if on_gpu:
+    direct = CAPTURE.get({"nvenc": "nv_direct"}.get(method, f"{method}_direct"))
+    if (on_gpu and direct) or (method == "nvenc" and not on_gpu):
+        return direct_pipeline(method, inp, vf)
+    if on_gpu:  # se baja a la RAM y convierte el procesador
         vf += ",hwdownload,format=bgra"
-    return inp, vf + ",scale=flags=fast_bilinear:threads=4,format=nv12"
+    return inp, vf + to_nv12()
 
 
 def encoder_args(method, codec, q):
@@ -850,9 +871,10 @@ def encoder_args(method, codec, q):
         # sin B-frames: menos latencia y timestamps limpios con FPS variable
         args = ["-c:v", "hevc_qsv" if hevc else "h264_qsv", "-preset", "veryfast",
                 "-global_quality", str(q), "-bf", "0", "-async_depth", "4"]
-        return args if hevc else args + ["-look_ahead", "0"]
+        return args + (["-profile:v", "main"] if hevc else ["-look_ahead", "0"])
+    w, h = virtual_screen()[2:]  # menos hilos gastan menos en total; con pantallas grandes hacen falta
     args = ["-c:v", "libx265" if hevc else "libx264", "-preset", "superfast",
-            "-crf", str(q + 2), "-threads", "6"]
+            "-crf", str(q + 2), "-threads", "3" if w * h <= 1920 * 1200 and not hevc else "6"]
     # sin cola de imágenes en espera: ~100 MB de RAM en vez de ~270, igual de rápido y mismo tamaño
     return args if hevc else args + ["-tune", "zerolatency"]
 
@@ -907,6 +929,11 @@ def probe_system(monitor=0):
         "nvenc directo": [FFMPEG_NV] + head + ["-filter_complex", grab, "-frames:v", "1"] +
                          encoder_args("nvenc", "H.264", 25) + null,
     }
+    for m in GPU_VENDORS:
+        inp, vf = direct_pipeline(m, [], grab)
+        for name, codec in ((f"{m} directo", "H.264"), (f"{m} directo H.265", "H.265")):
+            tests[name] = [FFMPEG] + head + inp + ["-filter_complex", vf, "-frames:v", "5"] + \
+                encoder_args(m, codec, 25) + null
     for m in METHOD_NAMES:  # imagen sintética: no depende de la pantalla
         tests[m] = [ffmpeg_for(m)] + head + ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-vf",
                     "format=nv12", "-frames:v", "15"] + encoder_args(m, "H.264", 25) + null
@@ -925,6 +952,18 @@ def probe_system(monitor=0):
     if res["nvenc"][0] and res["captura Windows"][0] and not res["nvenc directo"][0]:
         run("nvenc directo")
     caps = {"wgc": res["captura Windows"][0], "nv_direct": res["nvenc directo"][0]}
+    for m in GPU_VENDORS:
+        names = f"{m} directo", f"{m} directo H.265"
+        if res[m][0] and caps["wgc"]:
+            for n in names:
+                if not res[n][0]:  # segundo intento a solas
+                    run(n)
+        # si H.265 solo funciona pasando por la RAM, se usa siempre ese camino
+        ok_265 = res[names[1]][0]
+        if res[names[0]][0] and not ok_265:
+            ok_265 = not _probe([FFMPEG] + head + ["-f", "lavfi", "-i", "testsrc2=s=1280x720:r=30", "-vf",
+                                "format=nv12", "-frames:v", "5"] + encoder_args(m, "H.265", 25) + null)[0]
+        caps[f"{m}_direct"] = res[m][0] and res[names[0]][0] and ok_265
     can_capture = caps["wgc"] or res["captura GDI"][0]
     ok = [m for m in METHOD_NAMES if res[m][0]] if can_capture else []
     lines = [f"{APP_NAME} - diagnóstico {datetime.now():%Y-%m-%d %H:%M}",
@@ -3015,7 +3054,8 @@ class App:
                 self.tray = None
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         CAPTURE.update(self.cfg.get("capture") or {})
-        if not (self.cfg.get("method") and self.cfg.get("methods_ok") and self.cfg.get("capture")):
+        if not (self.cfg.get("method") and self.cfg.get("methods_ok")
+                and "qsv_direct" in (self.cfg.get("capture") or {})):  # tras actualizar se vuelve a comprobar
             self.detect()
         else:
             self.update_method_label()

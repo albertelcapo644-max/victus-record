@@ -563,10 +563,10 @@ def video_pipeline(method, src, fps):
     inp, vf, _gpu = capture_source(src, fps)
     if method == "vaapi":
         return (["-vaapi_device", G["CAPTURE"].get("vaapi") or "/dev/dri/renderD128"] + inp,
-                vf + ",format=nv12,hwupload")
+                vf + G["to_nv12"]() + ",hwupload")
     if method == "nvenc":  # NVENC convierte el color en la GPU
-        return inp, vf
-    return inp, vf + ",scale=flags=fast_bilinear:threads=4,format=nv12"
+        return inp, vf + G["color_tag"]("smpte170m")
+    return inp, vf + G["to_nv12"]()
 
 
 CPU_ENCODERS = ("libx264", "libopenh264", "mpeg4")  # del mejor al más básico
@@ -640,7 +640,7 @@ def probe_system(monitor=0):
     for n, (good, err) in res.items():
         lines.append(f"[{'OK' if good else 'FALLA'}] {n}" + ("" if good else "\n    " +
                      err.replace(str(Path.home()), "~").replace("\n", "\n    ")))
-    return ok, {"wgc": True, "nv_direct": True, "vaapi": node, "session": SESSION,
+    return ok, {"wgc": True, "nv_direct": True, "qsv_direct": False, "amf_direct": False, "vaapi": node, "session": SESSION,
                 "cpu": G["CAPTURE"]["cpu"]}, "\n".join(lines) + "\n"
 
 

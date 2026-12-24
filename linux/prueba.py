@@ -211,17 +211,17 @@ def flow():
         app.tabs.select("Teclas")
         app.ask_key("record")
         yield 500
-        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        subprocess.run(["xdotool", "key", "ctrl+shift+F7"])
         yield 1000
-        check("elegir tecla", app.cfg["keys"]["record"] == "Ctrl+Alt+F7" and not app.hotkey.failed,
+        check("elegir tecla", app.cfg["keys"]["record"] == "Ctrl+Shift+F7" and not app.hotkey.failed,
               f"{app.cfg['keys']} {app.key_msg.cget('text')}")
         subprocess.run(["xdotool", "key", "F9"])
         yield 1000
         check("la tecla anterior queda libre", app.recorder is None and app.rec_btn.state == "idle")
-        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        subprocess.run(["xdotool", "key", "ctrl+shift+F7"])
         yield 2500
         check("la tecla nueva empieza", app.recorder is not None)
-        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        subprocess.run(["xdotool", "key", "ctrl+shift+F7"])
         yield 4000
         check("la tecla nueva para", app.recorder is None, app.state_lbl.cget("text"))
         app.reset_keys()
