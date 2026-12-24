@@ -17,6 +17,7 @@ import fcntl
 import functools
 import os
 import re
+import select
 import shutil
 import socket
 import subprocess
@@ -784,39 +785,56 @@ def copy_image_to_clipboard(img):
 # --------------------------------------------------------------------------- atajos y sistema
 
 class GlobalHotkey(threading.Thread):
-    """F8, F9 y F10 en cualquier ventana (X11). En Wayland el sistema no lo permite: allí se
+    """Atajos en cualquier ventana (X11). En Wayland el sistema no lo permite: allí se
     asignan en los ajustes del escritorio a «victus-record --grabar», «--pausar» y «--capturar»."""
 
-    VK_F8, VK_F9, VK_F10 = "F8", "F9", "F10"
+    MOD_BITS = {"Ctrl": "ControlMask", "Alt": "Mod1Mask", "Shift": "ShiftMask"}
 
     def __init__(self, bindings):
         super().__init__(daemon=True)
-        self.bindings, self.failed = bindings, []
+        self.bindings, self.failed, self.ending = bindings, [], threading.Event()
 
     def run(self):
-        if xdisplay is None:
+        if xdisplay is None or WAYLAND:
             self.failed = list(self.bindings)
             return
         d = xdisplay.Display()
         root = d.screen().root
         codes, last = {}, {}
-        for key, cb in self.bindings.items():
-            code = d.keysym_to_keycode(XK.string_to_keysym(key))
-            codes[code] = cb
+        all_mods = X.ControlMask | X.Mod1Mask | X.ShiftMask
+        for combo, cb in self.bindings.items():
+            mods, key = G["split_combo"](combo)
+            code = d.keysym_to_keycode(XK.string_to_keysym(G["KEYS"][key][1]))
+            if not code:  # este teclado no tiene esa tecla
+                self.failed.append(combo)
+                continue
+            bits = 0
+            for m in mods:
+                bits |= getattr(X, self.MOD_BITS[m])
+            codes[code, bits] = cb
             err = xerror.CatchError(xerror.BadAccess)
-            for mods in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):  # Bloq Mayús y Bloq Núm
-                root.grab_key(code, mods, True, X.GrabModeAsync, X.GrabModeAsync, onerror=err)
+            for extra in (0, X.LockMask, X.Mod2Mask, X.LockMask | X.Mod2Mask):  # Bloq Mayús y Bloq Núm
+                root.grab_key(code, bits | extra, True, X.GrabModeAsync, X.GrabModeAsync, onerror=err)
             d.sync()
             if err.get_error():
-                self.failed.append(key)  # otra aplicación ya usa esa tecla
-        while True:
+                self.failed.append(combo)  # otra aplicación ya usa esa tecla
+        while not self.ending.is_set():
+            if not d.pending_events():
+                select.select([d.fileno()], [], [], 0.25)
+                continue
             ev = d.next_event()
-            if ev.type == X.KeyPress and ev.detail in codes:
+            if ev.type == X.KeyPress and (ev.detail, ev.state & all_mods) in codes:
+                k = ev.detail, ev.state & all_mods
                 now = time.monotonic()
-                held = now - last.get(ev.detail, 0) < 0.4  # tecla mantenida: se repite sola
-                last[ev.detail] = now
+                held = now - last.get(k, 0) < 0.4  # tecla mantenida: se repite sola
+                last[k] = now
                 if not held:
-                    codes[ev.detail]()
+                    codes[k]()
+        d.close()  # al cerrar la conexión se sueltan las teclas
+
+    def stop(self):
+        self.ending.set()
+        self.join(2)
 
 
 def play_wav(path):
@@ -1080,6 +1098,8 @@ def _patch_app(g):
     App.load_cfg = load_cfg
     App.edit_web = lambda self, s: None  # fuentes web: todavía no disponibles
     if WAYLAND:
+        App.KEY_HELP = "En Wayland las teclas se asignan en los ajustes de tu escritorio: mira el LÉEME."
+        App.keys_failed_text = lambda self, failed: self.KEY_HELP
         App.GAME_AUTO = "El sistema te preguntará qué ventana grabar"
         App.MODE_HINTS = {
             "Pantalla": "La primera vez, el sistema te pregunta qué pantalla compartir.",

@@ -12,7 +12,7 @@ Cómo funciona (por qué gasta poco):
     sin recodificar (tarda un segundo).
   * Audio del sistema por WASAPI loopback + micrófono opcional, mezclados en ffmpeg.
 
-Atajo global: F9 empieza / para la grabación, aunque estés dentro de un juego.
+Atajo global (se puede cambiar): F9 empieza / para la grabación, aunque estés dentro de un juego.
 
 Requisitos: ffmpeg en el PATH (8.1 o más nuevo) y  pip install pyaudiowpatch
 Para NVENC en GPUs GTX 10 (driver 580) se usa ffmpeg-nvenc/ffmpeg.exe (8.1.1): las
@@ -38,7 +38,7 @@ import tkinter as tk
 import wave
 from datetime import datetime
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import colorchooser, filedialog, ttk
 
 WINDOWS = sys.platform == "win32"  # en Linux, victus_linux.py sustituye lo propio de Windows
 if WINDOWS:
@@ -452,7 +452,7 @@ class CamBubble:
         img = crop_to_aspect(img, cam_aspect(shape)).resize((w, h), Image.BILINEAR)
         if self.cfg.get("cam_mirror", True):
             img = img.transpose(Image.FLIP_LEFT_RIGHT)
-        key = (shape, w, h)
+        key = (shape, w, h, ACCENT)
         if key != self._mask_key:
             self._mask_key = key
             self._mask = shape_mask(shape, w, h)
@@ -684,11 +684,11 @@ class RegionSelector:
             return
         self.cv.delete("sel")
         x0, y0 = self.start
-        self.cv.create_rectangle(x0, y0, e.x, e.y, outline="#2ee6d6", width=max(2, 2 * self.S),
-                                 fill="#2ee6d6", stipple="gray25", tags="sel")
+        self.cv.create_rectangle(x0, y0, e.x, e.y, outline=ACCENT, width=max(2, 2 * self.S),
+                                 fill=ACCENT, stipple="gray25", tags="sel")
         w, h = abs(e.x - x0), abs(e.y - y0)
         self.cv.create_text(min(x0, e.x) + 6, min(y0, e.y) - 14 * self.S, anchor="w", tags="sel",
-                            text=f"{w} × {h}", fill="#2ee6d6", font=("Segoe UI", 11, "bold"))
+                            text=f"{w} × {h}", fill="#ffffff", font=("Segoe UI", 11, "bold"))
 
     def _release(self, e):
         if not self.start:
@@ -851,8 +851,10 @@ def encoder_args(method, codec, q):
         args = ["-c:v", "hevc_qsv" if hevc else "h264_qsv", "-preset", "veryfast",
                 "-global_quality", str(q), "-bf", "0", "-async_depth", "4"]
         return args if hevc else args + ["-look_ahead", "0"]
-    return ["-c:v", "libx265" if hevc else "libx264", "-preset", "superfast",
+    args = ["-c:v", "libx265" if hevc else "libx264", "-preset", "superfast",
             "-crf", str(q + 2), "-threads", "6"]
+    # sin cola de imágenes en espera: ~100 MB de RAM en vez de ~270, igual de rápido y mismo tamaño
+    return args if hevc else args + ["-tune", "zerolatency"]
 
 
 METHOD_NAMES = {"nvenc": "NVIDIA NVENC (GPU)", "amf": "AMD AMF (GPU)", "qsv": "Intel Quick Sync (GPU)",
@@ -1827,44 +1829,199 @@ def copy_image_to_clipboard(img):
 
 # --------------------------------------------------------------------------- atajos globales
 
+MODS = ("Ctrl", "Alt", "Shift")
+KEYS = {  # nombre -> (código en Windows, nombre en Linux, texto en pantalla)
+    **{f"F{n}": (0x6F + n, f"F{n}", f"F{n}") for n in range(1, 25)},
+    **{c: (ord(c), c.lower(), c) for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"},
+    **{f"Num{n}": (0x60 + n, f"KP_{n}", f"Num {n}") for n in range(10)},
+    "NumMul": (0x6A, "KP_Multiply", "Num *"), "NumAdd": (0x6B, "KP_Add", "Num +"),
+    "NumSub": (0x6D, "KP_Subtract", "Num -"), "NumDot": (0x6E, "KP_Decimal", "Num ."),
+    "NumDiv": (0x6F, "KP_Divide", "Num /"),
+    "Insert": (0x2D, "Insert", "Insert"), "Delete": (0x2E, "Delete", "Supr"),
+    "Home": (0x24, "Home", "Inicio"), "End": (0x23, "End", "Fin"),
+    "PageUp": (0x21, "Prior", "Re Pág"), "PageDown": (0x22, "Next", "Av Pág"),
+    "Pause": (0x13, "Pause", "Pausa"), "ScrollLock": (0x91, "Scroll_Lock", "Bloq Despl"),
+    "Space": (0x20, "space", "Espacio"), "Left": (0x25, "Left", "←"), "Up": (0x26, "Up", "↑"),
+    "Right": (0x27, "Right", "→"), "Down": (0x28, "Down", "↓"),
+}
+KEY_ACTIONS = {  # acción -> (tecla de fábrica, nombre, explicación)
+    "record": ("F9", "Grabar", "También para, si «Parar» está vacía"),
+    "stop": ("", "Parar", "Opcional: tecla aparte"),
+    "pause": ("F8", "Pausar", "También sigue, si «Seguir» está vacía"),
+    "resume": ("", "Seguir grabando", "Opcional: tecla aparte"),
+    "shot": ("F10", "Capturar pantalla", ""),
+}
+
+
+def split_combo(combo):
+    """'Ctrl+F9' -> (['Ctrl'], 'F9'). None si no es válida."""
+    if not isinstance(combo, str):
+        return None
+    *mods, key = combo.split("+")
+    return (mods, key) if key in KEYS and all(m in MODS for m in mods) else None
+
+
+def combo_text(combo):
+    parts = split_combo(combo)
+    return " + ".join([{"Shift": "Mayús"}.get(m, m) for m in parts[0]] + [KEYS[parts[1]][2]]) if parts else "Ninguna"
+
+
+def combo_from_event(e):
+    """Combinación de una pulsación en la ventana. '' si solo es Ctrl, Mayús…; None si no se admite."""
+    if re.match(r"(Control|Shift|Alt|Meta|Super|Win|ISO|Caps|Num_Lock)", e.keysym):
+        return ""
+    if WINDOWS:
+        key = next((k for k, v in KEYS.items() if v[0] == e.keycode), None)
+    else:
+        sym = e.keysym.lower() if len(e.keysym) == 1 else e.keysym
+        key = next((k for k, v in KEYS.items() if v[1] == sym), None)
+    if not key:
+        return None
+    held = (("Ctrl", 0x4), ("Alt", 0x20000 if WINDOWS else 0x8), ("Shift", 0x1))
+    return "+".join([m for m, bit in held if e.state & bit] + [key])
+
+
+def combo_problem(combo):
+    """Por qué no conviene una combinación (texto) o None. Se la quitaría a los demás programas."""
+    mods, key = split_combo(combo)
+    if set(mods) <= {"Shift"} and (len(key) == 1 or key in ("Space", "Left", "Up", "Right", "Down", "Delete")):
+        return "Esa tecla sola no podrías usarla al escribir: añade Ctrl o Alt"
+    if combo in ("Alt+F4", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Z", "Ctrl+A", "Ctrl+S"):
+        return "Esa combinación ya la usan casi todos los programas"
+    return None
+
+
 class GlobalHotkey(threading.Thread):
     """Atajos de teclado que funcionan aunque la ventana no tenga el foco (p. ej. en un juego)."""
     WM_HOTKEY, MOD_NOREPEAT = 0x0312, 0x4000
-    VK_F8, VK_F9, VK_F10 = 0x77, 0x78, 0x79
+    MOD_BITS = {"Alt": 1, "Ctrl": 2, "Shift": 4}
 
     def __init__(self, bindings):
         super().__init__(daemon=True)
-        self.bindings = list(bindings.items())  # {vk: callback}
+        self.bindings = list(bindings.items())  # {combinación: función}
         self.failed = []
+        self.ready = threading.Event()
 
     def run(self):
         user32 = ctypes.windll.user32
-        for i, (vk, _cb) in enumerate(self.bindings, 1):
-            if not user32.RegisterHotKey(None, i, self.MOD_NOREPEAT, vk):
-                self.failed.append(vk)  # otra aplicación ya usa esa tecla
         msg = wt.MSG()
+        user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 0)  # crea la cola: stop() puede llegar ya
+        self.tid = ctypes.windll.kernel32.GetCurrentThreadId()
+        for i, (combo, _cb) in enumerate(self.bindings, 1):
+            mods, key = split_combo(combo)
+            bits = self.MOD_NOREPEAT | sum(self.MOD_BITS[m] for m in mods)
+            if not user32.RegisterHotKey(None, i, bits, KEYS[key][0]):
+                self.failed.append(combo)  # otra aplicación ya usa esa tecla
+        self.ready.set()
         while user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == self.WM_HOTKEY and 1 <= msg.wParam <= len(self.bindings):
                 self.bindings[msg.wParam - 1][1]()
+        for i in range(1, len(self.bindings) + 1):
+            user32.UnregisterHotKey(None, i)
+
+    def stop(self):
+        """Suelta las teclas y espera a que queden libres."""
+        if self.ready.wait(2):
+            ctypes.windll.user32.PostThreadMessageW(self.tid, 0x12, 0, 0)  # WM_QUIT
+            self.join(2)
 
 
 # --------------------------------------------------------------------------- interfaz
 
 APP_NAME = "Victus Record"
 
-BG = "#0b1416"        # fondo
-CARD = "#112024"      # tarjetas
-FIELD = "#182d33"     # campos y botones
-FIELD_HI = "#203b42"  # hover
-BORDER = "#1d3a40"
-TEXT = "#e8f6f4"
-MUTED = "#7d9fa0"
-ACCENT = "#2ee6d6"    # turquesa
-ACCENT_HI = "#6ff3e8"
-ACCENT_DIM = "#0e4b46"
-RED = "#ff4d5e"
-RED_DIM = "#4a1a20"
-AMBER = "#ffb547"     # pausa
+THEME_ROLES = {  # colores que se pueden elegir; los demás se calculan a partir de estos
+    "BG": "Fondo", "CARD": "Tarjetas", "FIELD": "Botones y campos", "TEXT": "Texto",
+    "MUTED": "Texto secundario", "ACCENT": "Color principal", "RED": "Grabando", "AMBER": "En pausa",
+}
+
+
+def _theme(*colors):
+    return dict(zip(THEME_ROLES, colors))
+
+
+THEMES = {
+    "Victus (oscuro)": _theme("#0b1416", "#112024", "#182d33", "#e8f6f4", "#7d9fa0", "#2ee6d6", "#ff4d5e", "#ffb547"),
+    "Claro": _theme("#eef3f4", "#ffffff", "#e0e9ea", "#10262a", "#54696c", "#007d74", "#d3263a", "#a86200"),
+    "Negro": _theme("#000000", "#0c0c0d", "#1c1c1f", "#f4f4f5", "#94949c", "#2ee6d6", "#ff4d5e", "#ffb547"),
+    "Violeta": _theme("#120e1c", "#1c162b", "#2a2140", "#f1ecfb", "#a094bb", "#b18cff", "#ff4d6d", "#ffb547"),
+    "Carbón y naranja": _theme("#151515", "#1f1f1f", "#2d2d2d", "#f3f0ec", "#a39d95", "#ff9a3d", "#ff4d5e", "#ffd447"),
+}
+DEFAULT_THEME = "Victus (oscuro)"
+CUSTOM_THEME = "Personalizado (sin guardar)"
+THEME_VARS = ("BG", "CARD", "FIELD", "FIELD_HI", "BORDER", "TEXT", "MUTED", "ACCENT", "ACCENT_HI",
+              "ACCENT_DIM", "ON_ACCENT", "RED", "RED_DIM", "AMBER")
+
+
+def rgb(color):
+    return tuple(int(color[i:i + 2], 16) for i in (1, 3, 5))
+
+
+def mix(a, b, t):
+    """Color a mezclado con una parte t (0-1) de b."""
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(rgb(a), rgb(b)))
+
+
+def contrast(a, b):
+    """Contraste entre dos colores (WCAG): 1 = iguales, 21 = blanco y negro."""
+    def lum(c):
+        v = [x / 255 for x in rgb(c)]
+        v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+        return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+    hi, lo = sorted((lum(a), lum(b)), reverse=True)
+    return (hi + 0.05) / (lo + 0.05)
+
+
+def parse_color(text):
+    """«#2ee6d6», «2ee6d6», «#abc», «46, 230, 214» o «rgb(46 230 214)» -> «#2ee6d6». None si no vale."""
+    t = str(text).strip().lower()
+    m = re.fullmatch(r"#?([0-9a-f]{6}|[0-9a-f]{3})", t)
+    if m:
+        h = m.group(1)
+        return "#" + (h if len(h) == 6 else "".join(c * 2 for c in h))
+    m = re.fullmatch(r"(?:rgb)?\s*\(?\s*(\d{1,3})[\s,;]+(\d{1,3})[\s,;]+(\d{1,3})\s*\)?", t)
+    if m and all(int(v) <= 255 for v in m.groups()):
+        return "#%02x%02x%02x" % tuple(int(v) for v in m.groups())
+    return None
+
+
+def clean_theme(colors):
+    """Tema completo y válido a partir de lo guardado (lo que falte, del tema de fábrica)."""
+    colors = colors if isinstance(colors, dict) else {}
+    return {k: parse_color(colors.get(k, "")) or v for k, v in THEMES[DEFAULT_THEME].items()}
+
+
+def is_dark(color):
+    return contrast(color, "#ffffff") > contrast(color, "#000000")
+
+
+def set_theme(colors):
+    """Cambia los colores del programa. Devuelve {color anterior: color nuevo} para repintar."""
+    g = globals()
+    old = [g.get(n) for n in THEME_VARS]
+    c = clean_theme(colors)
+    edge = "#ffffff" if is_dark(c["CARD"]) else "#000000"
+    c["FIELD_HI"] = mix(c["FIELD"], edge, 0.08)
+    c["BORDER"] = mix(c["CARD"], mix(c["ACCENT"], edge, 0.3), 0.14)
+    c["ACCENT_HI"] = mix(c["ACCENT"], edge, 0.3)
+    c["ACCENT_DIM"] = mix(c["CARD"], c["ACCENT"], 0.24)
+    c["RED_DIM"] = mix(c["CARD"], c["RED"], 0.24)
+    c["ON_ACCENT"] = max((c["BG"], "#ffffff", "#0b1416"), key=lambda x: contrast(x, c["ACCENT"]))
+    used = set()
+    for n in THEME_VARS:  # ninguno repetido: así al cambiar de tema se sabe qué era cada color
+        while c[n] in used:
+            v = int(c[n][1:], 16)
+            c[n] = f"#{v - 1 if v & 0xff else v + 1:06x}"
+            while c[n] in used and int(c[n][1:], 16) & 0xff:
+                c[n] = f"#{int(c[n][1:], 16) - 1:06x}"
+            if c[n] in used:
+                c[n] = f"#{(int(c[n][1:], 16) + 0x100 + len(used)) & 0xffffff:06x}"
+        used.add(c[n])
+    g.update({n: c[n] for n in THEME_VARS})
+    return dict(zip(old, (g[n] for n in THEME_VARS)))
+
+
+set_theme(THEMES[DEFAULT_THEME])
 
 FONT = "Segoe UI"
 
@@ -1931,8 +2088,8 @@ class Toast:
     def __init__(self, root, S):
         self.root, self.S, self.win, self.job = root, S, None, None
 
-    def show(self, title, sub="", color=ACCENT, ms=2600):
-        S = self.S
+    def show(self, title, sub="", color=None, ms=2600):
+        S, color = self.S, color or ACCENT
         self.hide()
         w = tk.Toplevel(self.root)
         w.withdraw()
@@ -2065,14 +2222,7 @@ class TrayIcon(threading.Thread):
         u32.RegisterClassW(ctypes.byref(wc))
         self.hwnd = u32.CreateWindowExW(0, self.CLASS, APP_NAME, 0, 0, 0, 0, 0, None, None, wc.hInstance, None)
         size = u32.GetSystemMetrics(49)  # SM_CXSMICON (tiene en cuenta el escalado)
-        for name, dot in (("idle", ACCENT), ("rec", RED)):
-            ico = SOUND_DIR.parent / f"Victus Record bandeja {name}.ico"
-            try:
-                if not ico.exists():
-                    make_tray_ico(ico, dot)
-                self.icons[name] = u32.LoadImageW(None, str(ico), 1, size, size, 0x10)  # LR_LOADFROMFILE
-            except Exception:
-                self.icons[name] = None
+        self.load_icons(size)
         sh.Shell_NotifyIconW(0, ctypes.byref(self._nid(0x7)))  # NIM_ADD: mensaje, icono, texto
         self.ready.set()
         msg = wt.MSG()
@@ -2081,13 +2231,32 @@ class TrayIcon(threading.Thread):
             u32.DispatchMessageW(ctypes.byref(msg))
         sh.Shell_NotifyIconW(2, ctypes.byref(self._nid(0)))  # NIM_DELETE
 
+    def load_icons(self, size):
+        for name, dot in (("idle", ACCENT), ("rec", RED)):
+            ico = SOUND_DIR.parent / f"Victus Record bandeja {name}.ico"
+            try:
+                make_tray_ico(ico, dot)
+                new = ctypes.windll.user32.LoadImageW(None, str(ico), 1, size, size, 0x10)  # LR_LOADFROMFILE
+            except Exception:
+                new = None
+            old, self.icons[name] = self.icons.get(name), new
+            if old:
+                ctypes.windll.user32.DestroyIcon(wt.HICON(old))
+
+    def repaint(self):
+        """Iconos con los colores del tema actual."""
+        if self.hwnd:
+            self.load_icons(ctypes.windll.user32.GetSystemMetrics(49))
+            ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(self._nid(0x7)))
+
     def _menu(self):
         u32 = ctypes.windll.user32
         st = self.get_state()
         m = u32.CreatePopupMenu()
-        items = [(1, "Parar grabación\tF9" if st["recording"] else "Empezar a grabar\tF9", True),
-                 (2, ("Seguir grabando" if st["paused"] else "Pausar") + "\tF8", st["recording"]),
-                 (3, "Capturar pantalla\tF10", True), (0, None, True),
+        key = {a: f"\t{t}" if t else "" for a, t in st["keys"].items()}
+        items = [(1, "Parar grabación" + key["stop"] if st["recording"] else "Empezar a grabar" + key["record"], True),
+                 (2, "Seguir grabando" + key["resume"] if st["paused"] else "Pausar" + key["pause"], st["recording"]),
+                 (3, "Capturar pantalla" + key["shot"], True), (0, None, True),
                  (7, "Mis grabaciones", True), (4, "Abrir carpeta de vídeos", True),
                  (5, "Mostrar Victus Record", True), (0, None, True),
                  (6, "Salir", True)]
@@ -2148,7 +2317,7 @@ class Segmented(tk.Frame):
     def refresh(self):
         for opt, lbl in self.items.items():
             sel = opt == self.var.get()
-            lbl.config(bg=ACCENT if sel else FIELD, fg=BG if sel else (TEXT if self.enabled else MUTED))
+            lbl.config(bg=ACCENT if sel else FIELD, fg=ON_ACCENT if sel else (TEXT if self.enabled else MUTED))
 
     def set_enabled(self, on):
         self.enabled = on
@@ -2198,9 +2367,9 @@ class Tabs(tk.Frame):
 class Toggle(tk.Canvas):
     """Interruptor on/off."""
 
-    def __init__(self, parent, variable, S, bg=CARD):
+    def __init__(self, parent, variable, S, bg=None):
         self.w, self.h = int(42 * S), int(24 * S)
-        super().__init__(parent, width=self.w, height=self.h, bg=bg, highlightthickness=0,
+        super().__init__(parent, width=self.w, height=self.h, bg=bg or CARD, highlightthickness=0,
                          cursor="hand2")
         self.var, self.enabled = variable, True
         self.bind("<Button-1>", lambda _e: self.enabled and self.var.set(not self.var.get()))
@@ -2353,14 +2522,12 @@ class Slider(tk.Canvas):
 
 class FlatButton(tk.Label):
     def __init__(self, parent, text, command, S, primary=False):
-        self.base = ACCENT if primary else FIELD
-        self.hi = ACCENT_HI if primary else FIELD_HI
-        super().__init__(parent, text=text, bg=self.base, fg=BG if primary else TEXT,
+        super().__init__(parent, text=text, bg=ACCENT if primary else FIELD, fg=ON_ACCENT if primary else TEXT,
                          font=(FONT, 9, "bold" if primary else "normal"),
                          padx=int(12 * S), pady=int(5 * S), cursor="hand2")
         self.bind("<Button-1>", lambda _e: command())
-        self.bind("<Enter>", lambda _e: self.config(bg=self.hi))
-        self.bind("<Leave>", lambda _e: self.config(bg=self.base))
+        self.bind("<Enter>", lambda _e: self.config(bg=ACCENT_HI if primary else FIELD_HI))
+        self.bind("<Leave>", lambda _e: self.config(bg=ACCENT if primary else FIELD))
 
 
 def make_icon(size=64):
@@ -2392,7 +2559,7 @@ def dark_title_bar(root):
     try:
         hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
         dwm = ctypes.windll.dwmapi
-        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(ctypes.c_int(1)), 4)  # modo oscuro
+        dwm.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(ctypes.c_int(is_dark(BG))), 4)  # modo oscuro
         r, g, b = int(BG[1:3], 16), int(BG[3:5], 16), int(BG[5:7], 16)
         color = ctypes.c_int(r | g << 8 | b << 16)
         dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(color), 4)  # color barra (Win11)
@@ -2626,7 +2793,7 @@ class RecordingsWindow(tk.Toplevel):
             box = tk.Frame(self.inner, bg=BG, pady=int(60 * self.S))
             box.pack(fill="x")
             tk.Label(box, text="Todavía no hay grabaciones", bg=BG, fg=TEXT, font=(FONT, 12)).pack()
-            tk.Label(box, text="Pulsa F9 para grabar; aparecerán aquí.", bg=BG, fg=MUTED,
+            tk.Label(box, text="Cuando grabes algo, aparecerá aquí.", bg=BG, fg=MUTED,
                      font=(FONT, 9)).pack(pady=(int(4 * self.S), 0))
             return
         self.more_btn = None
@@ -2814,8 +2981,11 @@ class App:
         except Exception:
             pass
         self.cfg = self.load_cfg()
+        set_theme(self.cfg["theme_colors"])
         self.recorder = None
         self.t0 = 0
+        self.hotkey = None
+        self.pause_t0 = None  # instante en que se pausó
 
         self.root = tk.Tk() if WINDOWS else tk.Tk(className="victus-record")
         self.S = self.root.winfo_fpixels("1i") / 96
@@ -2831,12 +3001,7 @@ class App:
         self.build()
         self.root.update_idletasks()
         dark_title_bar(self.root)
-        self.hotkey = GlobalHotkey({
-            GlobalHotkey.VK_F9: lambda: self.root.after(0, self.toggle, True),
-            GlobalHotkey.VK_F10: lambda: self.root.after(0, self.screenshot),
-            GlobalHotkey.VK_F8: lambda: self.root.after(0, self.toggle_pause),
-        })
-        self.hotkey.start()
+        self.start_hotkeys()
         self.hwnd = toplevel_hwnd(self.root)
         self.last_fg = None  # última ventana activa que no es Victus (para el modo Juego)
         self.track_foreground()
@@ -2865,11 +3030,18 @@ class App:
                "game_title": "", "game_exe": "", "mic_volume": 1.0,
                "cam_device": "", "cam_shape": "Círculo", "cam_size": 260, "cam_mirror": True,
                "cam_pos": None, "web_sources": [], "web_calib": None, "sounds": True,
-               "tray_hint_shown": False}
+               "tray_hint_shown": False,
+               "keys": {}, "theme": DEFAULT_THEME, "theme_colors": None, "themes": {}}
         try:
             cfg.update(json.loads(CONFIG_FILE.read_text("utf-8")))
         except Exception:
             pass
+        saved = cfg["keys"] if isinstance(cfg["keys"], dict) else {}
+        cfg["keys"] = {a: saved[a] if a in saved and (saved[a] == "" or split_combo(saved[a])) else d[0]
+                       for a, d in KEY_ACTIONS.items()}
+        if not isinstance(cfg["themes"], dict):
+            cfg["themes"] = {}
+        cfg["theme_colors"] = clean_theme(cfg["theme_colors"])
         return cfg
 
     def save_cfg(self):
@@ -2895,7 +3067,7 @@ class App:
         r.option_add("*TCombobox*Listbox.background", FIELD)
         r.option_add("*TCombobox*Listbox.foreground", TEXT)
         r.option_add("*TCombobox*Listbox.selectBackground", ACCENT)
-        r.option_add("*TCombobox*Listbox.selectForeground", BG)
+        r.option_add("*TCombobox*Listbox.selectForeground", ON_ACCENT)
         r.option_add("*TCombobox*Listbox.font", (FONT, 9))
         r.option_add("*TCombobox*Listbox.borderWidth", 0)
 
@@ -2942,17 +3114,20 @@ class App:
                  font=(FONT, 8)).pack(anchor="w")
         chip = tk.Frame(head, bg=FIELD, padx=int(8 * S), pady=int(3 * S))
         chip.pack(side="right")
-        for key, what in (("F9", " grabar"), ("F8", " pausa"), ("F10", " captura")):
-            tk.Label(chip, text=("" if key == "F9" else "   ") + key, bg=FIELD, fg=ACCENT,
-                     font=(FONT, 9, "bold")).pack(side="left")
-            tk.Label(chip, text=what, bg=FIELD, fg=MUTED, font=(FONT, 8)).pack(side="left")
+        self.key_chips = {}
+        for action, what in (("record", " grabar"), ("pause", " pausa"), ("shot", " captura")):
+            box = tk.Frame(chip, bg=FIELD)
+            k = tk.Label(box, bg=FIELD, fg=ACCENT, font=(FONT, 9, "bold"))
+            k.pack(side="left")
+            tk.Label(box, text=what, bg=FIELD, fg=MUTED, font=(FONT, 8)).pack(side="left")
+            self.key_chips[action] = (box, k)
 
         # izquierda: grabar y capturas, siempre a la vista | derecha: ajustes en pestañas
         body = tk.Frame(page, bg=BG)
         body.pack(fill="x")
         left = tk.Frame(body, bg=BG)
         left.pack(side="left", fill="y", anchor="n")
-        self.tabs = Tabs(body, ["Grabar", "Vídeo", "Webcam", "Fuentes web", "Guardado"], S)
+        self.tabs = Tabs(body, ["Grabar", "Vídeo", "Webcam", "Fuentes web", "Guardado", "Teclas", "Colores"], S)
         self.tabs.pack(side="left", fill="both", expand=True, anchor="n", padx=(int(14 * S), 0))
         tab = self.tabs.pages
 
@@ -2984,7 +3159,7 @@ class App:
                               highlightthickness=2, highlightbackground=FIELD, cursor="hand2")
         self.thumb.grid(row=1, column=0, rowspan=3, sticky="w", padx=(0, int(12 * S)))
         self.thumb.bind("<Button-1>", lambda _e: self.last_shot and open_path(self.last_shot))
-        self.shot_btn = FlatButton(cap, "Capturar pantalla   F10", lambda: self.screenshot(True),
+        self.shot_btn = FlatButton(cap, "Capturar pantalla", lambda: self.screenshot(True),
                                    S, primary=True)
         self.shot_btn.grid(row=1, column=1, sticky="we")
         clip = tk.Frame(cap, bg=CARD)
@@ -3110,6 +3285,10 @@ class App:
         self.sound_var.trace_add("write", lambda *_: (self.cfg.update(sounds=self.sound_var.get()),
                                                       self.save_cfg()))
 
+        self.build_keys_card(tab["Teclas"])
+        self.build_theme_card(tab["Colores"])
+        self.show_keys()
+
         # pie
         foot = tk.Frame(page, bg=BG)
         foot.pack(fill="x", pady=(int(2 * S), 0))
@@ -3138,8 +3317,8 @@ class App:
         self.seg_mode.set_enabled(not locked)
         self.sync_mic_box()
 
-    def set_status(self, text, color=MUTED):
-        self.state_lbl.config(text=text, fg=color)
+    def set_status(self, text, color=None):
+        self.state_lbl.config(text=text, fg=color or MUTED)
 
     def pick_dir(self):
         d = filedialog.askdirectory(initialdir=self.out_var.get())
@@ -3290,14 +3469,306 @@ class App:
                 return i
         return 0
 
+    # ---- teclas
+    def key(self, action):
+        """Texto de la tecla que hace esa acción (parar y seguir pueden compartirla con grabar y pausar)."""
+        k = self.cfg["keys"]
+        combo = k[action] or {"stop": k["record"], "resume": k["pause"]}.get(action, "")
+        return combo_text(combo) if combo else "el botón"
+
+    def start_hotkeys(self):
+        k = self.cfg["keys"]
+
+        def record():
+            if not self.recorder or not k["stop"]:
+                self.toggle(True)
+
+        def pause():
+            if self.pause_t0 is None or not k["resume"]:
+                self.toggle_pause()
+
+        todo = {"record": record, "stop": lambda: self.recorder and self.toggle(True), "pause": pause,
+                "resume": lambda: self.pause_t0 is not None and self.toggle_pause(), "shot": self.screenshot}
+        self.hotkey = GlobalHotkey({k[a]: lambda f=f: self.root.after(0, f) for a, f in todo.items() if k[a]})
+        self.hotkey.start()
+        self.root.after(400, self.show_keys)
+
+    def stop_hotkeys(self):
+        if self.hotkey:
+            self.hotkey.stop()
+            self.hotkey = None
+
+    def build_keys_card(self, parent):
+        S = self.S
+        c = self.card(parent, "TECLAS")
+        self.key_btns, self.key_wait = {}, None
+        for i, (action, (_d, name, hint)) in enumerate(KEY_ACTIONS.items(), 1):
+            self.row_label(c, i, name, hint)
+            b = tk.Label(c, bg=FIELD, fg=TEXT, font=(FONT, 9, "bold"), width=20, pady=int(5 * S),
+                         cursor="hand2", highlightthickness=1, highlightbackground=FIELD)
+            b.grid(row=i, column=2, sticky="e")
+            b.bind("<Button-1>", lambda _e, a=action: self.ask_key(a))
+            self.key_btns[action] = b
+        self.key_msg = tk.Label(c, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                                wraplength=int(430 * S))
+        self.key_msg.grid(row=9, column=0, columnspan=3, sticky="we", pady=(int(8 * S), int(6 * S)))
+        FlatButton(c, "Volver a las de fábrica", self.reset_keys, S).grid(row=10, column=0, columnspan=3, sticky="w")
+
+    KEY_HELP = "Haz clic en una tecla para cambiarla. Funcionan aunque estés dentro de un juego."
+
+    def show_keys(self, msg=None, color=None):
+        """Actualiza los textos con las teclas actuales y avisa de las que tenga cogidas otro programa."""
+        failed = self.hotkey.failed if self.hotkey else []
+        for a, b in self.key_btns.items():
+            combo = self.cfg["keys"][a]
+            if a == self.key_wait:
+                b.config(text="Pulsa una tecla…", fg=ACCENT, highlightbackground=ACCENT)
+            else:
+                b.config(text=combo_text(combo), highlightbackground=FIELD,
+                         fg=RED if combo in failed else (TEXT if combo else MUTED))
+        for a, (box, lbl) in self.key_chips.items():
+            box.pack_forget()
+            if self.cfg["keys"][a]:
+                lbl.config(text=combo_text(self.cfg["keys"][a]))
+                box.pack(side="left", padx=int(4 * self.S))
+        if msg is None and failed:
+            msg, color = self.keys_failed_text(failed), RED
+        self.key_msg.config(text=msg or self.KEY_HELP, fg=color or MUTED)
+
+    def keys_failed_text(self, failed):
+        return "Otro programa ya usa " + ", ".join(map(combo_text, failed)) + ": elige otra tecla."
+
+    def ask_key(self, action):
+        if self.key_wait:
+            self.end_key()
+            return
+        if self.recorder or self.rec_btn.state == "busy":
+            self.show_keys("Para cambiar las teclas, termina antes la grabación.", RED)
+            return
+        self.stop_hotkeys()  # si no, F9 empezaría a grabar en vez de elegirse
+        self.key_wait = action
+        self.root.bind("<KeyPress>", self.on_key)
+        self.root.bind("<FocusOut>", lambda e: e.widget is self.root and self.key_wait and self.end_key())
+        self.root.focus_force()
+        optional = not KEY_ACTIONS[action][0]
+        self.show_keys("Pulsa la tecla o la combinación. Esc cancela" +
+                       (" y Retroceso la deja vacía." if optional else "."), ACCENT)
+
+    def on_key(self, e):
+        a = self.key_wait
+        if not a:
+            return None
+        if e.keysym == "Escape":
+            self.end_key()
+        elif e.keysym == "BackSpace" and not KEY_ACTIONS[a][0]:
+            self.cfg["keys"][a] = ""
+            self.end_key(True)
+        else:
+            combo = combo_from_event(e)
+            if combo is None:
+                self.show_keys("Esa tecla no se puede usar: prueba con otra.", RED)
+            elif combo:
+                other = next((x for x, v in self.cfg["keys"].items() if v == combo and x != a), None)
+                bad = f"Ya la usas para «{KEY_ACTIONS[other][1]}»." if other else combo_problem(combo)
+                if bad:
+                    self.show_keys(bad, RED)
+                else:
+                    self.cfg["keys"][a] = combo
+                    self.end_key(True)
+        return "break"
+
+    def end_key(self, save=False):
+        self.key_wait = None
+        self.root.unbind("<KeyPress>")
+        self.root.unbind("<FocusOut>")
+        if save:
+            self.save_cfg()
+        self.stop_hotkeys()
+        self.start_hotkeys()
+        self.show_keys()
+
+    def reset_keys(self):
+        if self.recorder or self.rec_btn.state == "busy":
+            self.show_keys("Para cambiar las teclas, termina antes la grabación.", RED)
+            return
+        self.cfg["keys"] = {a: d[0] for a, d in KEY_ACTIONS.items()}
+        self.end_key(True)
+
+    # ---- colores
+    def build_theme_card(self, parent):
+        S = self.S
+        c = self.card(parent, "COLORES")
+        self.row_label(c, 1, "Diseño")
+        self.theme_var = tk.StringVar()
+        self.theme_box = ttk.Combobox(c, textvariable=self.theme_var, style="V.TCombobox", state="readonly",
+                                      font=(FONT, 9), width=30)
+        self.theme_box.grid(row=1, column=2, sticky="e")
+        self.theme_box.bind("<<ComboboxSelected>>", lambda _e: self.pick_theme(self.theme_var.get()))
+        grid = tk.Frame(c, bg=CARD)
+        grid.grid(row=2, column=0, columnspan=3, sticky="we", pady=(int(8 * S), 0))
+        grid.columnconfigure((0, 1), weight=1, uniform="c")
+        self.color_rows = {}
+        for i, (role, name) in enumerate(THEME_ROLES.items()):
+            f = tk.Frame(grid, bg=CARD)
+            f.grid(row=i // 2, column=i % 2, sticky="we", pady=int(4 * S), padx=(0, int(12 * S)) if i % 2 == 0 else 0)
+            tk.Label(f, text=name, bg=CARD, fg=TEXT, font=(FONT, 9)).pack(side="left")
+            sw = tk.Canvas(f, width=int(24 * S), height=int(20 * S), highlightthickness=1,
+                           highlightbackground=MUTED, cursor="hand2")
+            sw.role = role
+            e = tk.Entry(f, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, 9), width=12,
+                         highlightthickness=1, highlightbackground=FIELD, highlightcolor=ACCENT)
+            e.pack(side="right", ipady=int(2 * S))
+            sw.pack(side="right", padx=int(6 * S))
+            sw.bind("<Button-1>", lambda _e, r=role: self.choose_color(r))
+            e.bind("<Return>", lambda _e, r=role: self.type_color(r))
+            e.bind("<FocusOut>", lambda _e, r=role: self.type_color(r))
+            self.color_rows[role] = (sw, e)
+        save = tk.Frame(c, bg=CARD)
+        save.grid(row=3, column=0, columnspan=3, sticky="we", pady=(int(10 * S), 0))
+        tk.Label(save, text="Nombre", bg=CARD, fg=TEXT, font=(FONT, 9)).pack(side="left")
+        self.theme_name = tk.Entry(save, bg=FIELD, fg=TEXT, insertbackground=TEXT, relief="flat", font=(FONT, 9),
+                                   width=22, highlightthickness=1, highlightbackground=FIELD, highlightcolor=ACCENT)
+        self.theme_name.pack(side="left", padx=int(8 * S), ipady=int(3 * S))
+        self.theme_name.bind("<Return>", lambda _e: self.save_theme())
+        FlatButton(save, "Guardar diseño", self.save_theme, S, primary=True).pack(side="left")
+        self.theme_del = FlatButton(save, "Borrar", self.delete_theme, S)
+        self.theme_msg = tk.Label(c, text="", bg=CARD, fg=MUTED, font=(FONT, 8), anchor="w", justify="left",
+                                  wraplength=int(430 * S))
+        self.theme_msg.grid(row=4, column=0, columnspan=3, sticky="we", pady=(int(8 * S), 0))
+        self.show_theme()
+
+    THEME_HELP = "Pulsa un color para elegirlo o escríbelo: #2ee6d6 o 46, 230, 214."
+
+    def show_theme(self, msg=None, color=None):
+        name, own = self.cfg["theme"], self.cfg["themes"]
+        self.theme_box.config(values=list(THEMES) + sorted(own))
+        self.theme_var.set(name if name in THEMES or name in own else CUSTOM_THEME)
+        for role, (sw, e) in self.color_rows.items():
+            c = self.cfg["theme_colors"][role]
+            sw.config(bg=c)
+            e.delete(0, "end")
+            e.insert(0, c)
+        self.theme_del.pack_forget()
+        self.theme_del.config(text="Borrar")
+        self.theme_del.armed = False
+        if name in own:
+            self.theme_del.pack(side="left", padx=int(6 * self.S))
+        c = self.cfg["theme_colors"]
+        if msg is None and min(contrast(c[t], c[b]) for t in ("TEXT", "MUTED", "ACCENT") for b in ("BG", "CARD")) < 2.5:
+            msg, color = "Con estos colores cuesta leer algunos textos: sepáralos más del fondo.", AMBER
+        self.theme_msg.config(text=msg or self.THEME_HELP, fg=color or MUTED)
+
+    def pick_theme(self, name):
+        colors = THEMES.get(name) or self.cfg["themes"].get(name)
+        if colors:
+            self.use_theme(name, colors)
+
+    def use_theme(self, name, colors):
+        self.cfg["theme"], self.cfg["theme_colors"] = name, clean_theme(colors)
+        self.save_cfg()
+        self.repaint(set_theme(self.cfg["theme_colors"]))
+        self.show_theme()
+
+    def set_color(self, role, color):
+        if color != self.cfg["theme_colors"][role]:
+            self.use_theme(CUSTOM_THEME, dict(self.cfg["theme_colors"], **{role: color}))
+
+    def type_color(self, role):
+        color = parse_color(self.color_rows[role][1].get())
+        if color:
+            self.set_color(role, color)
+            e = self.color_rows[role][1]
+            e.delete(0, "end")
+            e.insert(0, color)
+        else:
+            self.show_theme("Ese color no vale: escribe algo como #2ee6d6 o 46, 230, 214.", RED)
+
+    def choose_color(self, role):
+        _rgb, color = colorchooser.askcolor(self.cfg["theme_colors"][role], parent=self.root,
+                                            title=THEME_ROLES[role])
+        if color:
+            self.set_color(role, parse_color(color))
+
+    def save_theme(self):
+        name = " ".join(self.theme_name.get().split())[:30]
+        if not name:
+            self.show_theme("Escribe un nombre para tu diseño.", RED)
+        elif name in THEMES or name == CUSTOM_THEME:
+            self.show_theme("Ese nombre es de un diseño de Victus: usa otro.", RED)
+        elif name in self.cfg["themes"] and name != self.cfg["theme"] and self._theme_over != name:
+            self._theme_over = name
+            self.show_theme(f"Ya tienes un diseño «{name}». Pulsa otra vez para sustituirlo.", AMBER)
+        else:
+            self._theme_over = None
+            self.cfg["themes"][name] = dict(self.cfg["theme_colors"])
+            self.cfg["theme"] = name
+            self.save_cfg()
+            self.theme_name.delete(0, "end")
+            self.show_theme(f"Diseño «{name}» guardado.", ACCENT)
+
+    _theme_over = None
+
+    def delete_theme(self):
+        if not self.theme_del.armed:
+            self.theme_del.armed = True
+            self.theme_del.config(text="¿Seguro? Clic otra vez")
+            return
+        self.cfg["themes"].pop(self.cfg["theme"], None)
+        self.cfg["theme"] = CUSTOM_THEME
+        self.save_cfg()
+        self.show_theme("Diseño borrado. Los colores siguen puestos hasta que elijas otro.")
+
+    def repaint(self, swap):
+        """Cambia los colores de todo lo que hay abierto: {color anterior: color nuevo}."""
+        self.setup_styles()
+        self.icon = make_icon()
+
+        def new(w, opt):
+            try:
+                return swap.get(str(w.cget(opt)))
+            except tk.TclError:
+                return None
+
+        def walk(w):
+            if isinstance(w, (tk.Tk, tk.Toplevel)):
+                w.iconphoto(isinstance(w, tk.Tk), self.icon)
+                dark_title_bar(w)
+            if isinstance(w, ttk.Combobox):  # su lista desplegable no es un widget de Python
+                box = w.tk.call("ttk::combobox::PopdownWindow", w) + ".f.l"
+                w.tk.call(box, "configure", "-background", FIELD, "-foreground", TEXT,
+                          "-selectbackground", ACCENT, "-selectforeground", ON_ACCENT)
+            elif not isinstance(w, ttk.Widget):
+                opts = {o: c for o in ("bg", "fg", "highlightbackground", "highlightcolor", "insertbackground",
+                                       "selectbackground", "selectforeground") if (c := new(w, o))}
+                if hasattr(w, "role"):  # muestra de color: su fondo es el color elegido
+                    opts.pop("bg", None)
+                if opts:
+                    w.config(**opts)
+                if hasattr(w, "draw"):
+                    w.draw()
+                elif isinstance(w, tk.Canvas):
+                    for item in w.find_all():
+                        for o in ("fill", "outline"):
+                            try:
+                                c = swap.get(w.itemcget(item, o))
+                            except tk.TclError:
+                                continue
+                            if c:
+                                w.itemconfig(item, **{o: c})
+            for child in w.winfo_children():
+                walk(child)
+        walk(self.root)
+        if self.tray:
+            self.tray.repaint()
+
     # ---- modos de grabación
     ALL_SCREENS = "Todas las pantallas (escritorio completo)"
-    GAME_AUTO = "Automático: la ventana activa al pulsar F9"
+    GAME_AUTO = "Automático: la ventana activa al empezar"
     MODE_HINTS = {
         "Pantalla": "Graba el monitor entero, con todo lo que se ve.",
         "Ventana": "Solo esa aplicación, aunque otras ventanas la tapen.",
         "Región": "Solo la zona que marques con el ratón.",
-        "Juego": "Directo del juego, incluso a pantalla completa. Pulsa F9 en el juego.",
+        "Juego": "Directo del juego, incluso a pantalla completa. Empieza a grabar dentro de él.",
     }
 
     def build_mode_card(self, parent):
@@ -3465,13 +3936,13 @@ class App:
             fg = foreground_window()
             h = fg if (from_hotkey and fg != self.hwnd and is_capturable_window(fg)) else self.last_fg
             if not h or not window_exists(h):
-                raise ValueError("Abre el juego y pulsa F9 dentro de él")
+                raise ValueError(f"Abre el juego y pulsa {self.key('record')} dentro de él")
         else:
             h = self._hwnd_for(self.game_var.get())
             if not h or not window_exists(h):
                 raise ValueError("Ese juego ya no está abierto: elige otro en la lista")
         if window_minimized(h):
-            raise ValueError("El juego está minimizado: entra en él y pulsa F9")
+            raise ValueError(f"El juego está minimizado: entra en él y pulsa {self.key('record')}")
         # A pantalla completa se graba el monitor: con algunos juegos (osu!, OpenGL…) la captura
         # de la ventana sale en negro o se queda sin imágenes
         full = fullscreen_monitor(h)
@@ -3545,7 +4016,7 @@ class App:
             self.recorder = None
             self.rec_btn.set_state("idle")
             return
-        self.toast.show("● Grabando", f"{shorten(self.rec_what, 30)}  ·  F9 para parar", RED)
+        self.toast.show("● Grabando", f"{shorten(self.rec_what, 30)}  ·  {self.key('stop')} para parar", RED)
         self.t0 = time.time()
         self.paused_total, self.pause_t0 = 0.0, None
         self.rec_btn.set_state("rec")
@@ -3566,8 +4037,8 @@ class App:
             r.pause()
             self.pause_t0 = time.time()
             self.pause_btn.set_state("paused")
-            self.set_status("⏸  En pausa  ·  F8 para seguir", AMBER)
-            self.toast.show("⏸  En pausa", "F8 para seguir grabando", AMBER)
+            self.set_status(f"⏸  En pausa  ·  {self.key('resume')} para seguir", AMBER)
+            self.toast.show("⏸  En pausa", f"{self.key('resume')} para seguir grabando", AMBER)
             if self.sound_var.get():  # cuando el tramo ya cerró su audio, para no grabarlo
                 self.root.after(750, play_sound, "pause")
         else:  # reanudar
@@ -3576,7 +4047,7 @@ class App:
                 self.root.after(250, r.resume)
             else:
                 r.resume()
-            self.toast.show("● Grabando de nuevo", "F8 para pausar  ·  F9 para parar", RED, ms=1800)
+            self.toast.show("● Grabando de nuevo", f"{self.key('pause')} para pausar  ·  {self.key('stop')} para parar", RED, ms=1800)
             self.paused_total += time.time() - self.pause_t0
             self.pause_t0 = None
             self.pause_btn.set_state("rec")
@@ -3940,7 +4411,10 @@ class App:
         self.library.focus_force()
 
     def tray_state(self):
-        return {"recording": self.recorder is not None, "paused": self.pause_t0 is not None}
+        k = self.cfg["keys"]
+        keys = {a: combo_text(c) if c else "" for a, c in dict(
+            k, stop=k["stop"] or k["record"], resume=k["resume"] or k["pause"]).items()}
+        return {"keys": keys, "recording": self.recorder is not None, "paused": self.pause_t0 is not None}
 
     def tray_command(self, cmd):
         if cmd == "show":
@@ -3966,7 +4440,7 @@ class App:
         self.root.focus_force()
 
     def on_close(self):
-        """La X esconde la ventana: Victus sigue en la bandeja con F8, F9 y F10 funcionando."""
+        """La X esconde la ventana: Victus sigue en la bandeja con sus teclas funcionando."""
         if not self.tray:
             self.quit_app()
             return
@@ -3974,7 +4448,7 @@ class App:
         if not self.cfg.get("tray_hint_shown"):
             self.cfg["tray_hint_shown"] = True
             self.save_cfg()
-            self.toast.show("Victus Record sigue abierto", "Junto al reloj  ·  F9 graba  ·  clic derecho para salir",
+            self.toast.show("Victus Record sigue abierto", f"Junto al reloj  ·  {self.key('record')} graba  ·  clic derecho para salir",
                             ACCENT, ms=5000)
 
     def quit_app(self):
@@ -4022,7 +4496,7 @@ class App:
 
 
 def already_running():
-    """Solo una copia abierta (si no, los atajos F8-F10 chocan): trae la ventana existente."""
+    """Solo una copia abierta (si no, los atajos chocan): trae la ventana existente."""
     k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
     k32.CreateMutexW.restype = wt.HANDLE
     already_running.mutex = k32.CreateMutexW(None, False, "VictusRecord.SingleInstance")

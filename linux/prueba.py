@@ -207,6 +207,32 @@ def flow():
         subprocess.run(["xdotool", "key", "F9"])
         yield 4000
         check("F9 para", app.recorder is None, app.state_lbl.cget("text"))
+        # cambiar una tecla desde la pestaña «Teclas»
+        app.tabs.select("Teclas")
+        app.ask_key("record")
+        yield 500
+        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        yield 1000
+        check("elegir tecla", app.cfg["keys"]["record"] == "Ctrl+Alt+F7" and not app.hotkey.failed,
+              f"{app.cfg['keys']} {app.key_msg.cget('text')}")
+        subprocess.run(["xdotool", "key", "F9"])
+        yield 1000
+        check("la tecla anterior queda libre", app.recorder is None and app.rec_btn.state == "idle")
+        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        yield 2500
+        check("la tecla nueva empieza", app.recorder is not None)
+        subprocess.run(["xdotool", "key", "ctrl+alt+F7"])
+        yield 4000
+        check("la tecla nueva para", app.recorder is None, app.state_lbl.cget("text"))
+        app.reset_keys()
+        yield 500
+    # diseños de colores
+    app.tabs.select("Colores")
+    app.pick_theme("Claro")
+    yield 500
+    check("tema claro", str(app.root.cget("bg")) == v.BG == "#eef3f4", str(app.root.cget("bg")))
+    app.pick_theme(v.DEFAULT_THEME)
+    yield 300
     player.kill()  # a partir de aquí, la pantalla se queda casi quieta
     # órdenes desde fuera, como un atajo del escritorio
     cmd = [sys.executable, os.path.join(sys.argv[1], "victus_record.py"), "--grabar"]
