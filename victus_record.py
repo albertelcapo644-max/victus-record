@@ -1021,28 +1021,39 @@ class ClockedAudio:
         threading.Thread(target=self._pump, args=(origin,), daemon=True).start()
 
     def _pump(self, origin):
+        """Con el PC cargado (un juego), el sonido puede llegar tarde y a golpes. Ese retraso no es un
+        hueco: antes de rellenar con silencio se espera un momento a ver si los datos llegan."""
         written = 0  # muestras enviadas; la número n corresponde al instante origin + n / rate
         rate, size = self.rate, self.frame_bytes
+        margin = rate * 0.04
+        held, n, lead, since = [], 0, None, 0.0  # trozos por enviar, sus muestras, adelanto y desde cuándo
         try:
             while self.running:
                 time.sleep(0.01)
-                chunks, end = [], None
+                now = time.perf_counter()
                 while self.queue:
-                    end, data = self.queue.popleft()
-                    chunks.append(data)
-                if chunks:
-                    data = b"".join(chunks)
-                    n = len(data) // size
-                    lead = int(written + n - (end - origin) * rate)  # > 0: vamos retrasados
-                    if lead > rate * 0.04:
-                        data = data[lead * size:]
-                    elif lead < -rate * 0.04:
-                        data = b"\0" * (-lead * size) + data
-                else:
-                    gap = int((time.perf_counter() - origin) * rate) - written
-                    if gap < rate * 0.15:
+                    at, data = self.queue.popleft()
+                    if not held:
+                        since, lead = now, None
+                    held.append(data)
+                    n += len(data) // size
+                    # llegar tarde solo puede restar: el valor bueno es el mayor
+                    ahead = written + n - (at - origin) * rate
+                    lead = ahead if lead is None else max(lead, ahead)
+                if held:
+                    if lead < -margin and now - since < 0.3:
                         continue
-                    data = b"\0" * int(gap - rate * 0.1) * size  # no suena nada
+                    data = b"".join(held)
+                    if lead > margin:  # sobra: vamos retrasados
+                        data = data[int(lead) * size:]
+                    elif lead < -margin:  # faltaba de verdad: antes no sonaba nada
+                        data = b"\0" * (int(-lead) * size) + data
+                    held, n = [], 0
+                else:
+                    gap = int((now - origin) * rate) - written
+                    if gap < rate * 0.6:
+                        continue
+                    data = b"\0" * int(gap - rate * 0.35) * size  # no suena nada
                 if data:
                     self.sock.sendall(data)
                     written += len(data) // size
@@ -1135,7 +1146,7 @@ class LoopbackAudio(ClockedAudio):
                 self.stream = self.pa.open(format=pyaudio.paInt16, channels=self.channels,
                                            rate=self.rate, input=True,
                                            input_device_index=self.dev["index"],
-                                           frames_per_buffer=self.rate // 100,
+                                           frames_per_buffer=self.rate // 5,  # 200 ms: con menos se pierde sonido en los tirones
                                            stream_callback=self._on_audio)
                 break
             except OSError:
@@ -1333,10 +1344,10 @@ class Segment:
             parts.append(f"[{i}:a]{stereo}{vol}[a{i}]")
         if n == 2:
             parts.append("[a0][a1]amix=inputs=2:duration=longest:normalize=0[a]")
-            out = "[a]"
-        else:
-            out = "[a0]"
         if n:
+            # la suma de juego y micrófono puede pasarse del máximo y sonar rota: se frena a tiempo
+            parts.append(f"[{'a' if n == 2 else 'a0'}]alimiter=limit=0.84:attack=5:release=80:level=0[o]")
+            out = "[o]"
             aargs += ["-filter_complex", ";".join(parts), "-map", out]
         aargs += ["-c:a", "aac", "-b:a", "192k", "-cluster_time_limit", "1000", "-flush_packets", "1",
                   str(self.mka)]
@@ -1401,15 +1412,16 @@ class Segment:
         for job, _p, _w in self.web_jobs:
             job.quit()
         self.video.quit(nudge=self._nudge)
-        if self.audio_job:
-            self.audio_job.quit()
+        if self.audio_job:  # el sonido llega en trozos de 0,2 s: se espera al último
+            threading.Timer(0.25, self.audio_job.quit).start()
         for a in (self.audio, self.mic_audio):
             if a:  # un momento para que ffmpeg lea lo último antes de cortar el audio
-                threading.Timer(0.5, a.stop).start()
+                threading.Timer(0.75, a.stop).start()
 
     def _wait(self):
         code = self.video.proc.wait()
         if self.audio_job:
+            time.sleep(0.25)
             self.audio_job.quit()  # si el vídeo falló, paramos también el audio
             try:
                 self.audio_job.proc.wait(timeout=10)
@@ -3019,6 +3031,9 @@ class App:
             ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Victus.Record")
         except Exception:
             pass
+        if WINDOWS:  # si un juego ocupa todo el procesador, el sonido no puede esperar
+            k32 = ctypes.WinDLL("kernel32")
+            k32.SetPriorityClass(wt.HANDLE(-1), ABOVE_NORMAL)
         self.cfg = self.load_cfg()
         set_theme(self.cfg["theme_colors"])
         self.recorder = None
